@@ -1,0 +1,73 @@
+:root {
+  --mailops-sidebar-bg: #16233a;
+  --mailops-sidebar-text: #b9c6da;
+  --mailops-primary: #2f7cf6;
+  --mailops-page-bg: #f3f6fa;
+  --mailops-card: #ffffff;
+  --mailops-border: #e6ebf2;
+  --mailops-text: #1f2d3d;
+  --mailops-sub: #6b7a90;
+  --mailops-email-bg: #170a1e;
+  --mailops-email-card: #251130;
+  --mailops-email-accent: #e12ce0;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body, #app { height: 100%; }
+body {
+  font-family: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, sans-serif;
+  font-size: 14px; color: var(--mailops-text); background: var(--mailops-page-bg);
+}
+
+.app-shell { display: flex; height: 100vh; }
+.app-sidebar {
+  width: 216px; background: var(--mailops-sidebar-bg); color: var(--mailops-sidebar-text);
+  flex-shrink: 0; display: flex; flex-direction: column; padding: 16px 0;
+}
+.app-main { flex: 1; overflow-y: auto; padding: 20px 24px; background: var(--mailops-page-bg); }
+
+.side-logo {
+  display: flex; align-items: center; gap: 10px; padding: 0 18px 16px;
+  color: #fff; font-size: 15px; font-weight: 700; border-bottom: 1px solid rgba(255,255,255,.08);
+}
+.side-logo-badge {
+  width: 30px; height: 30px; border-radius: 8px;
+  background: linear-gradient(135deg, #5b8def, #8b5cf6);
+  display: flex; align-items: center; justify-content: center; font-size: 14px;
+}
+.side-item {
+  display: flex; align-items: center; gap: 10px; padding: 11px 18px;
+  cursor: pointer; font-size: 13.5px; transition: background .15s;
+  border-left: 3px solid transparent;
+}
+.side-item:hover { background: rgba(255,255,255,.06); color: #fff; }
+.side-item.active { background: var(--mailops-primary); color: #fff; }
+
+.page-card {
+  background: var(--mailops-card); border-radius: 10px; border: 1px solid var(--mailops-border);
+  padding: 18px 20px; box-shadow: 0 2px 10px rgba(20,40,80,.06);
+}
+.page-title { font-size: 18px; font-weight: 600; margin-bottom: 16px; }
+
+.type-tag { padding: 2px 10px; border-radius: 20px; font-size: 12px; font-weight: 500; }
+.t-回流促活 { background: #e8f1fe; color: #2f7cf6; }
+.t-营销转化 { background: #fdebf4; color: #e12ce0; }
+.t-活动通知 { background: #fef3e0; color: #f79009; }
+.t-系统通知 { background: #eef1f5; color: #6b7a90; }
+
+.status-tag { padding: 2px 10px; border-radius: 20px; font-size: 12px; font-weight: 500; }
+.s-已发送 { background: #e8f7ee; color: #34a853; }
+.s-发送中 { background: #e8f1fe; color: #2f7cf6; }
+.s-定时待发送 { background: #fef3e0; color: #f79009; }
+.s-发送失败 { background: #fdeceb; color: #f04438; }
+
+.email-frame {
+  background: var(--mailops-email-bg); border-radius: 10px;
+  padding: 18px; overflow: hidden; border: 1px solid #3a1c47;
+}
+.email-frame iframe { width: 100%; height: 100%; border: none; background: var(--mailops-email-bg); display: block; }
+
+.preview-subject {
+  color: #c9b5d6; font-size: 13px; padding: 4px 14px 10px; border-bottom: 1px solid #3a1c47;
+  margin-bottom: 14px; font-weight: 500;
+}

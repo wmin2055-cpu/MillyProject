@@ -1,0 +1,348 @@
+<template>
+  <div>
+    <div class="page-card" style="margin-bottom:14px;display:flex;align-items:center;gap:12px">
+      <el-button link @click="backToEditor">
+        <el-icon><ArrowLeft /></el-icon> 返回编辑模板
+      </el-button>
+      <span style="font-size:17px;font-weight:600">群发用户选择</span>
+      <div style="flex:1"></div>
+      <span style="font-size:13px;color:#8b9bb0">
+        邮件：{{ editorCfg.name || '未命名' }}
+      </span>
+    </div>
+
+    <!-- 已选模板回显 -->
+    <div class="page-card" style="margin-bottom:14px">
+      <div class="sec-head"><span class="step">✓</span> 已选邮件模板</div>
+      <div class="tpl-row">
+        <div>
+          <div style="font-weight:600">{{ editorCfg.name || '未命名邮件' }}</div>
+          <div style="color:#8b9bb0;font-size:12.5px;margin-top:3px">
+            主题：{{ editorCfg.subject || '（未填写）' }}
+          </div>
+        </div>
+        <div style="flex:1"></div>
+        <el-button link type="primary" @click="backToEditor">返回编辑模板</el-button>
+      </div>
+    </div>
+
+    <!-- 分类圈选 -->
+    <div class="page-card" style="margin-bottom:14px">
+      <div class="sec-head"><span class="step">1</span> 选择群发用户分类（阈值与「用户分类管理」同步）</div>
+      <div class="seg-grid">
+        <div v-for="s in segments" :key="s.id" class="seg-card" :class="{ picked: selected.includes(s.id) }"
+             @click="toggleSeg(s.id)">
+          <div class="seg-top">
+            <el-checkbox :model-value="selected.includes(s.id)" @click.stop="toggleSeg(s.id)" />
+            <span class="seg-name">{{ s.name }}</span>
+          </div>
+          <div class="seg-cond">{{ condText(s) }}</div>
+          <div class="seg-cnt">{{ (s.cnt || 0).toLocaleString() }} 人</div>
+        </div>
+      </div>
+
+      <div class="exclude-box">
+        <div class="ex-title">排除规则</div>
+        <div class="ex-list">
+          <el-checkbox v-model="exclude.unsubscribed">排除已退订营销邮件的用户</el-checkbox>
+          <el-checkbox v-model="exclude.recent7d">排除近 7 天已收到营销邮件的用户</el-checkbox>
+          <el-checkbox v-model="exclude.internal">排除内部测试账号</el-checkbox>
+        </div>
+      </div>
+    </div>
+
+    <!-- 单人添加 -->
+    <div class="page-card" style="margin-bottom:14px">
+      <div class="sec-head"><span class="step">+</span> 搜索并添加单个用户（选填）</div>
+      <el-input v-model="kw" placeholder="输入昵称或邮箱关键字，不区分大小写" clearable
+                style="max-width:420px" @input="onSearch" />
+      <div v-if="candidates.length" class="cand-box">
+        <div v-for="u in candidates" :key="u.id" class="cand-item" @click="addUser(u)">
+          <div>
+            <span class="cand-nick">{{ u.nick }}</span>
+            <span class="cand-email">{{ u.email }}</span>
+          </div>
+          <div style="flex:1"></div>
+          <span class="cand-tier">{{ u.tier }}</span>
+          <span class="cand-credits">积分 {{ u.credits }}</span>
+          <el-button link type="primary" size="small">添加</el-button>
+        </div>
+      </div>
+      <div v-else-if="kw && searched" style="color:#8b9bb0;font-size:13px;margin-top:10px">无匹配用户</div>
+
+      <div v-if="picked.length" class="picked-box">
+        <div class="pk-title">已选单人（{{ picked.length }}）</div>
+        <div v-for="(u, i) in picked" :key="u.id" class="pk-item">
+          <span class="cand-nick">{{ u.nick }}</span>
+          <span class="cand-email">{{ u.email }}</span>
+          <span class="cand-credits">积分 {{ u.credits }}</span>
+          <div style="flex:1"></div>
+          <el-button link type="danger" size="small" @click="picked.splice(i, 1)">移除</el-button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 发送设置 -->
+    <div class="page-card" style="margin-bottom:14px">
+      <div class="sec-head"><span class="step">2</span> 发送设置</div>
+      <el-form label-width="100px" label-position="left">
+        <el-form-item label="发送时机">
+          <el-radio-group v-model="setting.scheduleType">
+            <el-radio value="now">立即发送</el-radio>
+            <el-radio value="scheduled">定时发送</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="setting.scheduleType === 'scheduled'" label="定时时间">
+          <el-date-picker v-model="setting.scheduledAt" type="datetime"
+                          placeholder="选择发送时间" format="YYYY-MM-DD HH:mm"
+                          value-format="YYYY-MM-DDTHH:mm:ss+08:00" style="width:260px" />
+        </el-form-item>
+        <el-form-item label="发送速率">
+          <el-select v-model="setting.rate" style="width:220px">
+            <el-option v-for="r in RATES" :key="r" :value="r" :label="r + ' 封 / 小时'" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="邮件优先级">
+          <el-select v-model="setting.priority" style="width:220px">
+            <el-option value="normal" label="普通" />
+            <el-option value="high" label="高优先级" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+    </div>
+
+    <!-- 汇总条 -->
+    <div class="sum-bar">
+      <div class="sum-left">
+        <span class="sum-label">预计收件人总数</span>
+        <span class="sum-num">{{ estimate.total.toLocaleString() }}</span>
+        <span class="sum-detail">
+          （分类 {{ estimate.segmentTotal.toLocaleString() }} − 排除 {{ estimate.excluded.toLocaleString() }}
+          <span v-if="picked.length"> + 单独选择 {{ picked.length }}</span>）
+        </span>
+      </div>
+      <div class="sum-right">
+        <span v-if="estimate.total === 0" style="color:#f04438;font-size:13px;margin-right:12px">
+          请至少选择一个分类或添加单人
+        </span>
+        <el-button type="primary" size="large" :disabled="estimate.total === 0" @click="confirmSend">
+          确认群发
+        </el-button>
+      </div>
+    </div>
+
+    <!-- 二次确认弹窗 -->
+    <el-dialog v-model="confirmVisible" title="确认群发邮件" width="560px">
+      <div class="modal-warn">
+        群发操作将面向所选用户分类批量发送营销邮件，请确认文案、人群与发送时间无误；发送后不可撤回。
+      </div>
+      <div class="confirm-detail">
+        <div class="cd-row"><span>邮件模板</span><b>{{ editorCfg.name }}</b></div>
+        <div class="cd-row"><span>邮件主题</span><b>{{ editorCfg.subject || '（未填写）' }}</b></div>
+        <div class="cd-row"><span>收件人数量</span><b>{{ estimate.total.toLocaleString() }} 人</b></div>
+        <div class="cd-row"><span>目标分类</span><b>{{ selectedNames || '仅单人' }}</b></div>
+        <div class="cd-row" v-if="picked.length"><span>单独添加</span><b>{{ picked.length }} 人</b></div>
+        <div class="cd-row"><span>发送时机</span><b>{{ setting.scheduleType === 'now' ? '立即发送' : '定时 ' + setting.scheduledAt }}</b></div>
+        <div class="cd-row"><span>排除规则</span><b>{{ excludeText }}</b></div>
+        <div class="cd-row"><span>发送速率</span><b>{{ setting.rate }} 封 / 小时</b></div>
+      </div>
+      <template #footer>
+        <el-button @click="confirmVisible = false">再检查一下</el-button>
+        <el-button type="success" :loading="submitting" @click="doSend">确认发送</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup>
+import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import { api } from '../api'
+
+const router = useRouter()
+const RATES = [1000, 3000, 5000, 10000]
+
+const editorCfg = ref({})
+const segments = ref([])
+const selected = ref([])
+const picked = ref([])
+const kw = ref('')
+const candidates = ref([])
+const searched = ref(false)
+const confirmVisible = ref(false)
+const submitting = ref(false)
+
+const exclude = reactive({ unsubscribed: true, recent7d: false, internal: true })
+const setting = reactive({ scheduleType: 'now', scheduledAt: null, rate: 1000, priority: 'normal' })
+const estimate = reactive({ segmentTotal: 0, excluded: 0, pickedCount: 0, total: 0 })
+
+function condText(s) {
+  const unit = s.unit === '积分' ? '积分' : '天'
+  const pre = s.unit === '积分' ? '剩余积分' : '未登录时长'
+  if (s.op === 'fixed') return '累计付费金额 = 0'
+  if (s.op === 'gte') return `${pre} ≥ ${s.min_val} ${unit}`
+  return `${pre} ${s.min_val} ~ ${s.max_val} ${unit}`
+}
+
+const selectedNames = computed(() =>
+  segments.value.filter(s => selected.value.includes(s.id)).map(s => s.name).join(' / ')
+)
+const excludeText = computed(() => {
+  const on = []
+  if (exclude.unsubscribed) on.push('已退订')
+  if (exclude.recent7d) on.push('近7天已收')
+  if (exclude.internal) on.push('内部账号')
+  return on.length ? '排除 ' + on.join('、') : '不排除'
+})
+
+function toggleSeg(id) {
+  const i = selected.value.indexOf(id)
+  if (i >= 0) selected.value.splice(i, 1)
+  else selected.value.push(id)
+}
+
+let searchTimer = null
+function onSearch() {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(async () => {
+    if (!kw.value.trim()) { candidates.value = []; searched.value = false; return }
+    candidates.value = await api.pickUsers(kw.value.trim())
+    searched.value = true
+  }, 300)
+}
+function addUser(u) {
+  if (picked.value.some(p => p.id === u.id)) { ElMessage.warning('该用户已添加'); return }
+  picked.value.push({ ...u })
+  kw.value = ''
+  candidates.value = []
+  searched.value = false
+}
+
+/** 人数实时估算：去重并集（方案 3.1 决策④） */
+async function refreshEstimate() {
+  const r = await api.estimate({
+    segments: selected.value,
+    pickedUsers: picked.value,
+    excludeRules: exclude
+  })
+  Object.assign(estimate, r)
+}
+
+async function confirmSend() {
+  await refreshEstimate()
+  confirmVisible.value = true
+}
+async function doSend() {
+  submitting.value = true
+  try {
+    const r = await api.createCampaign({
+      templateId: editorCfg.value.templateId,
+      name: editorCfg.value.name,
+      type: editorCfg.value.type,
+      subject: editorCfg.value.subject,
+      sender: editorCfg.value.sender,
+      blocks: editorCfg.value.blocks,
+      segments: selected.value,
+      pickedUsers: picked.value,
+      excludeRules: exclude,
+      scheduleType: setting.scheduleType,
+      scheduledAt: setting.scheduledAt,
+      rate: setting.rate,
+      priority: setting.priority
+    })
+    confirmVisible.value = false
+    ElMessage.success(`已提交群发：${r.batchNo}（${r.total.toLocaleString()} 人）`)
+    sessionStorage.removeItem('mailops_editor')
+    router.push('/detail/' + r.batchNo)
+  } finally { submitting.value = false }
+}
+
+function backToEditor() {
+  router.push('/editor/' + (editorCfg.value.templateId || ''))
+}
+
+watch([selected, picked, exclude], refreshEstimate, { deep: true })
+
+onMounted(async () => {
+  segments.value = await api.listSegments()
+  const raw = sessionStorage.getItem('mailops_editor')
+  if (raw) {
+    editorCfg.value = JSON.parse(raw)
+  } else {
+    // 再次群发场景：从 reuse 取
+    const reuse = sessionStorage.getItem('mailops_reuse')
+    if (reuse) {
+      const r = JSON.parse(reuse)
+      editorCfg.value = {
+        name: r.name, type: r.type, subject: r.subject, sender: r.sender,
+        blocks: (() => { try { return JSON.parse(r.blocks) } catch { return [] } })(),
+        templateId: null
+      }
+      try { selected.value = JSON.parse(r.segments) } catch {}
+      try { picked.value = JSON.parse(r.picked_users) } catch {}
+      try { Object.assign(exclude, JSON.parse(r.exclude_rules)) } catch {}
+      setting.rate = r.rate_per_hour || 1000
+      setting.priority = r.priority || 'normal'
+    }
+  }
+  await refreshEstimate()
+})
+</script>
+
+<style scoped>
+.sec-head {
+  font-size: 14.5px; font-weight: 600; margin-bottom: 16px;
+  display: flex; align-items: center; gap: 9px;
+}
+.step {
+  width: 21px; height: 21px; border-radius: 50%; background: #2f7cf6; color: #fff;
+  display: flex; align-items: center; justify-content: center; font-size: 12px; flex-shrink: 0;
+}
+.tpl-row { display: flex; align-items: center; }
+.seg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.seg-card {
+  border: 1.5px solid #e6ebf2; border-radius: 9px; padding: 13px 15px; cursor: pointer;
+  transition: all .15s; background: #fbfcfe;
+}
+.seg-card:hover { border-color: #a8c7f7; }
+.seg-card.picked { border-color: #2f7cf6; background: #f2f7ff; }
+.seg-top { display: flex; align-items: center; gap: 9px; margin-bottom: 7px; }
+.seg-name { font-size: 13.5px; font-weight: 600; }
+.seg-cond { font-size: 12.5px; color: #6b7a90; margin-bottom: 6px; }
+.seg-cnt { font-size: 12.5px; color: #2f7cf6; font-weight: 600; }
+.exclude-box { margin-top: 18px; padding-top: 16px; border-top: 1px dashed #e6ebf2; }
+.ex-title { font-size: 13px; font-weight: 600; color: #6b7a90; margin-bottom: 10px; }
+.ex-list { display: flex; gap: 26px; flex-wrap: wrap; }
+.cand-box, .picked-box { margin-top: 12px; border: 1px solid #e6ebf2; border-radius: 8px; overflow: hidden; }
+.picked-box { border-color: #cfe0fa; background: #fafcff; }
+.pk-title { padding: 9px 14px; font-size: 12.5px; font-weight: 600; color: #2f7cf6; background: #f2f7ff; }
+.cand-item, .pk-item {
+  display: flex; align-items: center; gap: 14px; padding: 10px 14px;
+  border-bottom: 1px solid #f0f4f9; cursor: pointer; font-size: 13px;
+}
+.cand-item:last-child, .pk-item:last-child { border-bottom: none; }
+.cand-item:hover { background: #f7fafe; }
+.cand-nick { font-weight: 600; margin-right: 10px; }
+.cand-email { color: #8b9bb0; font-size: 12.5px; }
+.cand-tier { color: #6b7a90; font-size: 12px; margin-right: 10px; }
+.cand-credits { color: #f79009; font-size: 12px; }
+.sum-bar {
+  position: sticky; bottom: 0; background: #fff; border: 1px solid #e6ebf2;
+  border-radius: 10px; padding: 15px 20px; display: flex; align-items: center;
+  box-shadow: 0 -2px 12px rgba(20,40,80,.08);
+}
+.sum-left { display: flex; align-items: baseline; gap: 10px; }
+.sum-label { font-size: 13px; color: #6b7a90; }
+.sum-num { font-size: 24px; font-weight: 700; color: #2f7cf6; }
+.sum-detail { font-size: 12.5px; color: #8b9bb0; }
+.sum-right { margin-left: auto; display: flex; align-items: center; }
+.modal-warn {
+  background: #fffbf0; border: 1px solid #ffe4b3; border-radius: 6px;
+  padding: 11px 14px; font-size: 13px; color: #a0713a; line-height: 1.7; margin-bottom: 16px;
+}
+.confirm-detail { font-size: 13px; line-height: 2.2; }
+.cd-row { display: flex; }
+.cd-row span { width: 100px; color: #8b9bb0; flex-shrink: 0; }
+.cd-row b { color: #1f2d3d; font-weight: 600; }
+</style>

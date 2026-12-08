@@ -1,0 +1,383 @@
+<template>
+  <div>
+    <div class="page-card" style="margin-bottom:14px;display:flex;align-items:center;gap:12px">
+      <el-button link @click="$router.push('/campaigns')">
+        <el-icon><ArrowLeft /></el-icon> 返回列表
+      </el-button>
+      <span style="font-size:17px;font-weight:600">
+        {{ templateId ? '编辑邮件模板' : '新建群发任务' }}
+      </span>
+      <span v-if="code" style="color:#8b9bb0;font-size:12.5px">编码 {{ code }}</span>
+      <div style="flex:1"></div>
+      <el-button @click="$router.push('/campaigns')">取消</el-button>
+      <el-button @click="saveDraft" :loading="saving">保存草稿</el-button>
+      <el-button type="primary" @click="goSend" :loading="saving">保存并去群发</el-button>
+    </div>
+
+    <div class="editor-grid">
+      <!-- 左：配置区 -->
+      <div class="editor-left">
+        <!-- 基础信息 -->
+        <div class="page-card" style="margin-bottom:12px">
+          <div class="section-head">基本信息</div>
+          <el-form label-width="94px" label-position="left" size="default">
+            <el-form-item label="邮件名称" required>
+              <el-input v-model="form.name" placeholder="仅后台展示，不进邮件正文" />
+            </el-form-item>
+            <el-form-item label="邮件类型">
+              <el-select v-model="form.type" style="width:100%">
+                <el-option v-for="t in TYPES" :key="t" :value="t" :label="t" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="邮件主题">
+              <el-input v-model="form.subject" placeholder="收件箱列表展示的 Subject，不进正文" />
+            </el-form-item>
+            <el-form-item label="发件人名称">
+              <el-input v-model="form.sender" />
+            </el-form-item>
+            <el-form-item label="启用状态">
+              <el-switch v-model="form.enabled" />
+            </el-form-item>
+          </el-form>
+        </div>
+
+        <!-- 模块编排 -->
+        <div class="page-card">
+          <div class="section-head">
+            内容编排
+            <span class="hint">模块只能在品牌头部之后、页脚之前</span>
+          </div>
+
+          <div class="block-list" ref="listRef">
+            <div v-for="(b, i) in blocks" :key="b.id" class="block-item"
+                 :class="{ disabled: !b.on, pinned: isPinned(b) }">
+              <div class="block-head">
+                <span class="drag-handle" v-if="!isPinned(b)">⠿</span>
+                <span class="block-title">
+                  {{ BLOCK_LABEL[b.type] }}
+                  <span v-if="isPinned(b)" class="pin-tag">预置</span>
+                </span>
+                <div style="flex:1"></div>
+                <el-switch v-model="b.on" size="small" />
+                <el-button v-if="!isPinned(b)" link type="danger" size="small"
+                           @click="removeBlock(i)">删除</el-button>
+              </div>
+
+              <div class="block-body" v-show="b.on">
+                <!-- 品牌头部 -->
+                <template v-if="b.type === 'brand'">
+                  <el-input v-model="b.brandName" placeholder="品牌名 / Logo 文字" size="small" style="margin-bottom:8px" />
+                  <el-input v-model="b.title" placeholder="主标题" size="small" style="margin-bottom:8px" />
+                  <el-input v-model="b.subtitle" placeholder="副标题 / 标签行" size="small" />
+                </template>
+
+                <!-- 文案模块 -->
+                <template v-else-if="b.type === 'text'">
+                  <el-input v-model="b.content" type="textarea" :rows="3" placeholder="文案内容" size="small" style="margin-bottom:8px" />
+                  <div class="row-2">
+                    <el-select v-model="b.align" size="small">
+                      <el-option value="left" label="左对齐" />
+                      <el-option value="center" label="居中" />
+                      <el-option value="right" label="右对齐" />
+                    </el-select>
+                    <el-input-number v-model="b.fontSize" :min="12" :max="24" size="small" controls-position="right" />
+                  </div>
+                  <div class="row-2" style="margin-top:8px">
+                    <el-input v-model="b.ctaText" placeholder="按钮文案（留空不显示）" size="small" />
+                    <el-input v-model="b.ctaUrl" placeholder="跳转链接" size="small" />
+                  </div>
+                </template>
+
+                <!-- 图文模块 -->
+                <template v-else-if="b.type === 'media'">
+                  <el-select v-model="b.layout" size="small" style="width:100%;margin-bottom:8px">
+                    <el-option value="single" label="单图" />
+                    <el-option value="double" label="左右双图" />
+                  </el-select>
+                  <el-input v-model="b.caption" placeholder="素材说明 / 图注" size="small" style="margin-bottom:8px" />
+                  <el-input v-model="b.link" placeholder="超链接跳转地址" size="small" style="margin-bottom:8px" />
+                  <el-input v-model="b.btnText" placeholder="按钮文案（留空不显示）" size="small" />
+                </template>
+
+                <!-- 长文引用 -->
+                <template v-else-if="b.type === 'article'">
+                  <el-input v-model="b.eyebrow" placeholder="眉题（小字标签）" size="small" style="margin-bottom:8px" />
+                  <el-input v-model="b.headline" placeholder="衬线大标题" size="small" style="margin-bottom:8px" />
+                  <el-input v-model="b.lead" type="textarea" :rows="2" placeholder="引导段落" size="small" style="margin-bottom:8px" />
+                  <el-input v-model="b.body" type="textarea" :rows="3" placeholder="正文段落" size="small" />
+                </template>
+
+                <!-- 导流按钮 -->
+                <template v-else-if="b.type === 'promo'">
+                  <el-input v-model="b.title" placeholder="板块标题" size="small" style="margin-bottom:8px" />
+                  <div v-for="(l, li) in b.links" :key="li" class="row-2" style="margin-bottom:6px">
+                    <el-input v-model="l.text" placeholder="按钮文案" size="small" />
+                    <el-input v-model="l.url" placeholder="跳转链接" size="small" />
+                  </div>
+                  <el-button link type="primary" size="small" @click="b.links.push({text:'',url:''})">＋添加按钮</el-button>
+                </template>
+
+                <!-- 社群入口 -->
+                <template v-else-if="b.type === 'community'">
+                  <el-input v-model="b.lead" placeholder="引导文案" size="small" style="margin-bottom:8px" />
+                  <el-input v-model="b.name" placeholder="社群名称 / 按钮文案" size="small" style="margin-bottom:8px" />
+                  <el-input v-model="b.url" placeholder="社群跳转链接" size="small" />
+                </template>
+
+                <!-- 页脚 -->
+                <template v-else-if="b.type === 'footer'">
+                  <el-input v-model="b.copyright" placeholder="版权文案" size="small" style="margin-bottom:8px" />
+                  <el-input v-model="b.unsubscribeText" placeholder="退订说明" size="small" style="margin-bottom:8px" />
+                  <el-input v-model="b.privacyUrl" placeholder="隐私协议链接" size="small" />
+                </template>
+              </div>
+            </div>
+          </div>
+
+          <div class="add-block">
+            <span style="font-size:13px;color:#6b7a90">添加模块：</span>
+            <el-button v-for="t in ADDABLE" :key="t" size="small" @click="addBlock(t)">
+              ＋{{ BLOCK_LABEL[t] }}
+            </el-button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 右：实时预览 -->
+      <div class="editor-right">
+        <div class="page-card" style="padding:0;overflow:hidden">
+          <div class="preview-head">
+            实时预览
+            <span class="prev-hint">与实发使用同一渲染器</span>
+          </div>
+          <div class="email-frame" style="border-radius:0;border:none">
+            <div class="preview-subject">Subject：{{ form.subject || '（未填写邮件主题）' }}</div>
+            <iframe ref="iframeRef" style="height:620px" />
+          </div>
+        </div>
+        <div v-if="warnings.length" class="warn-box">
+          <div class="warn-title">合规提示（{{ warnings.length }}）</div>
+          <div v-for="(w, i) in warnings" :key="i" class="warn-item">· {{ w }}</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { ref, reactive, onMounted, watch, nextTick, onBeforeUnmount } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import Sortable from 'sortablejs'
+import { api } from '../api'
+
+const route = useRoute()
+const router = useRouter()
+
+const TYPES = ['回流促活', '营销转化', '活动通知', '系统通知']
+const ADDABLE = ['text', 'media', 'article', 'promo', 'community']
+const BLOCK_LABEL = {
+  brand: '品牌头部', text: '文案模块', article: '长文引用排版',
+  media: '图文 / 媒体', promo: '导流按钮', community: '社群入口', footer: '页脚'
+}
+
+const templateId = ref(route.params.id || null)
+const code = ref('')
+const saving = ref(false)
+const warnings = ref([])
+const iframeRef = ref(null)
+const listRef = ref(null)
+let sortable = null
+let debounceTimer = null
+
+const form = reactive({
+  name: '', type: '营销转化', subject: '', sender: 'Milly Studio', enabled: true
+})
+
+const blocks = ref([])
+
+const isPinned = b => b.type === 'brand' || b.type === 'footer'
+
+function newBlock(type) {
+  const base = { id: type + '_' + Date.now() + Math.floor(Math.random() * 1000), type, on: true }
+  switch (type) {
+    case 'text': return { ...base, content: '', align: 'left', fontSize: 15, ctaText: '', ctaUrl: '' }
+    case 'media': return { ...base, layout: 'single', caption: '', link: '', btnText: '' }
+    case 'article': return { ...base, eyebrow: '', headline: '', lead: '', body: '', ctaText: '', ctaUrl: '' }
+    case 'promo': return { ...base, title: '', links: [{ text: '', url: '' }] }
+    case 'community': return { ...base, lead: '', name: '', url: '' }
+    default: return base
+  }
+}
+
+/** 新建默认骨架：仅品牌头部 + 页脚（PRD 4.2.1） */
+function initSkeleton() {
+  blocks.value = [
+    { id: 'brand', type: 'brand', on: true, brandName: 'MILLY STUDIO', title: '', subtitle: '' },
+    { id: 'footer', type: 'footer', on: true, copyright: '© 2026 Milly Studio. All rights reserved.',
+      unsubscribeText: '不想再收到此类邮件？点此退订', privacyUrl: 'https://example.com/privacy' }
+  ]
+}
+
+/** 新增模块必须插在品牌头部之后、页脚之前（PRD 4.2.1 第 2 条） */
+function addBlock(type) {
+  const footerIdx = blocks.value.findIndex(b => b.type === 'footer')
+  blocks.value.splice(footerIdx, 0, newBlock(type))
+  render()
+}
+
+function removeBlock(i) {
+  blocks.value.splice(i, 1)
+  render()
+}
+
+/** 传给后端的 blocks：按数组顺序即渲染顺序 */
+function blocksPayload() {
+  return blocks.value.map((b, i) => ({ ...b, order: i * 10 }))
+}
+
+async function render() {
+  try {
+    const r = await api.preview(blocksPayload())
+    warnings.value = r.warnings || []
+    await nextTick()
+    if (iframeRef.value) {
+      iframeRef.value.srcdoc = r.html
+    }
+  } catch (e) { /* 拦截器已提示 */ }
+}
+
+function scheduleRender() {
+  clearTimeout(debounceTimer)
+  debounceTimer = setTimeout(render, 300)   // 300ms 防抖，与方案 2.2 一致
+}
+
+watch(() => blocks.value, scheduleRender, { deep: true })
+watch(() => form.subject, () => {})   // subject 只影响预览头部，不触发渲染
+
+function initSortable() {
+  if (!listRef.value) return
+  sortable = Sortable.create(listRef.value, {
+    handle: '.drag-handle',
+    animation: 150,
+    filter: '.pinned',
+    onMove: evt => {
+      // 禁止拖到品牌头部之前、页脚之后
+      const related = evt.related
+      if (!related) return true
+      if (related.classList.contains('pinned')) return false
+      return true
+    },
+    onEnd: evt => {
+      if (evt.oldIndex === evt.newIndex) return
+      const moved = blocks.value.splice(evt.oldIndex, 1)[0]
+      blocks.value.splice(evt.newIndex, 0, moved)
+      // 强制修正：brand 首位、footer 末位
+      blocks.value.sort((a, b) => {
+        if (a.type === 'brand') return -1
+        if (b.type === 'brand') return 1
+        if (a.type === 'footer') return 1
+        if (b.type === 'footer') return -1
+        return 0
+      })
+      render()
+    }
+  })
+}
+
+async function saveDraft() {
+  if (!form.name.trim()) { ElMessage.warning('请填写邮件名称'); return }
+  saving.value = true
+  try {
+    const r = await api.saveTemplate({
+      id: templateId.value, ...form, blocks: blocksPayload()
+    })
+    if (r.id && !templateId.value) templateId.value = r.id
+    if (r.code) code.value = r.code
+    ElMessage.success('已保存')
+    return r
+  } finally { saving.value = false }
+}
+
+async function goSend() {
+  const r = await saveDraft()
+  if (!r) return
+  sessionStorage.setItem('mailops_editor', JSON.stringify({
+    templateId: templateId.value,
+    blocks: blocksPayload(),
+    ...form
+  }))
+  router.push('/target')
+}
+
+onMounted(async () => {
+  if (templateId.value) {
+    const t = await api.getTemplate(templateId.value)
+    form.name = t.name; form.type = t.type; form.subject = t.subject
+    form.sender = t.sender; form.enabled = t.enabled
+    code.value = t.code
+    try { blocks.value = JSON.parse(t.blocks) } catch { initSkeleton() }
+  } else {
+    // 支持"再次群发"带过来的配置
+    const reuse = sessionStorage.getItem('mailops_reuse')
+    if (reuse) {
+      const r = JSON.parse(reuse)
+      form.name = r.name + '（再次群发）'
+      form.type = r.type; form.subject = r.subject; form.sender = r.sender
+      try {
+        const b = JSON.parse(r.blocks)
+        blocks.value = Array.isArray(b) && b.length ? b : (initSkeleton(), blocks.value)
+      } catch { initSkeleton() }
+      sessionStorage.removeItem('mailops_reuse')
+    } else {
+      initSkeleton()
+    }
+  }
+  await render()
+  await nextTick()
+  initSortable()
+})
+
+onBeforeUnmount(() => { clearTimeout(debounceTimer); sortable?.destroy() })
+</script>
+
+<style scoped>
+.editor-grid { display: grid; grid-template-columns: minmax(520px, 1fr) 460px; gap: 14px; align-items: start; }
+.editor-left { min-width: 0; }
+.editor-right { position: sticky; top: 0; }
+.section-head {
+  font-size: 14.5px; font-weight: 600; margin-bottom: 14px;
+  display: flex; align-items: center; gap: 10px;
+}
+.hint { font-size: 12px; color: #8b9bb0; font-weight: 400; }
+.block-list { display: flex; flex-direction: column; gap: 10px; }
+.block-item {
+  border: 1px solid #e6ebf2; border-radius: 8px; padding: 12px 14px; background: #fbfcfe;
+}
+.block-item.disabled { opacity: .55; background: #f6f8fa; }
+.block-item.pinned { border-color: #d5e3fb; background: #f6f9ff; }
+.block-head { display: flex; align-items: center; gap: 10px; }
+.drag-handle { cursor: grab; color: #b0bccd; font-size: 15px; user-select: none; }
+.block-title { font-size: 13.5px; font-weight: 600; }
+.pin-tag {
+  font-size: 11px; background: #e8f1fe; color: #2f7cf6;
+  padding: 1px 7px; border-radius: 10px; margin-left: 6px; font-weight: 500;
+}
+.block-body { margin-top: 10px; }
+.row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.add-block {
+  margin-top: 14px; padding-top: 14px; border-top: 1px dashed #e6ebf2;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.preview-head {
+  padding: 13px 16px; border-bottom: 1px solid #e6ebf2; font-size: 14px; font-weight: 600;
+  display: flex; align-items: center; gap: 10px;
+}
+.prev-hint { font-size: 11.5px; color: #8b9bb0; font-weight: 400; }
+.warn-box {
+  margin-top: 12px; background: #fffbf0; border: 1px solid #ffe4b3;
+  border-radius: 8px; padding: 12px 14px;
+}
+.warn-title { font-size: 13px; font-weight: 600; color: #b26a00; margin-bottom: 8px; }
+.warn-item { font-size: 12.5px; color: #a0713a; line-height: 1.7; }
+</style>
