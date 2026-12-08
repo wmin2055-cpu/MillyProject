@@ -1,0 +1,34 @@
+# 构建产物
+target/
+*.jar
+*.war
+!.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.classpath
+.project
+
+# 本地工具与验证缓存
+.hermes/
+
+# 日志与临时文件
+*.log
+logs/
+server.log
+*.tmp
+
+# 系统
+.DS_Store
+Thumbs.db
+
+# 敏感配置（本地覆盖，不入库）
+application-local.properties
+application-local.yml
+.env
+.env.local
