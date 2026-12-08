@@ -311,12 +311,19 @@ async function goSend() {
 }
 
 onMounted(async () => {
+  // 先同步建好默认骨架，避免用户输入被后续异步初始化覆盖
+  initSkeleton()
+  await nextTick()
+  initSortable()
+  await render()
+
   if (templateId.value) {
     const t = await api.getTemplate(templateId.value)
     form.name = t.name; form.type = t.type; form.subject = t.subject
     form.sender = t.sender; form.enabled = t.enabled
     code.value = t.code
-    try { blocks.value = JSON.parse(t.blocks) } catch { initSkeleton() }
+    try { blocks.value = JSON.parse(t.blocks) } catch { /* 保留骨架 */ }
+    await render()
   } else {
     // 支持"再次群发"带过来的配置
     const reuse = sessionStorage.getItem('mailops_reuse')
@@ -326,16 +333,12 @@ onMounted(async () => {
       form.type = r.type; form.subject = r.subject; form.sender = r.sender
       try {
         const b = JSON.parse(r.blocks)
-        blocks.value = Array.isArray(b) && b.length ? b : (initSkeleton(), blocks.value)
-      } catch { initSkeleton() }
+        if (Array.isArray(b) && b.length) blocks.value = b
+      } catch { /* 保留骨架 */ }
       sessionStorage.removeItem('mailops_reuse')
-    } else {
-      initSkeleton()
+      await render()
     }
   }
-  await render()
-  await nextTick()
-  initSortable()
 })
 
 onBeforeUnmount(() => { clearTimeout(debounceTimer); sortable?.destroy() })

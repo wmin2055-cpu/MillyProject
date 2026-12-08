@@ -41,3 +41,5 @@ application-local.yml
 .DS_Store
 Thumbs.db
 *.sw?
+# 部署时由 frontend/dist 复制而来，不入库
+backend/src/main/resources/static/

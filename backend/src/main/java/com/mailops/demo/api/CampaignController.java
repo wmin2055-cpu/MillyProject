@@ -341,12 +341,24 @@ public class CampaignController {
             for (Map.Entry<String, List<Map<String, Object>>> e : byDim.entrySet()) {
                 List<Map<String, Object>> list = e.getValue();
                 list.sort(Comparator.comparingInt(m -> intOrNull(m.get("min_val")) == null ? 0 : intOrNull(m.get("min_val"))));
+                // 检查 gte（无上界）必须位于末尾
+                for (int i = 0; i < list.size() - 1; i++) {
+                    if (intOrNull(list.get(i).get("max_val")) == null) {
+                        errors.add(e.getKey() + "：「" + str(list.get(i).get("name"), "")
+                                + "」上不封顶，其后不能再有同类分类（与「"
+                                + str(list.get(i + 1).get("name"), "") + "」重叠）");
+                        break;
+                    }
+                }
+                if (!errors.isEmpty()) continue;
                 for (int i = 1; i < list.size(); i++) {
                     Integer prevMax = intOrNull(list.get(i - 1).get("max_val"));
                     Integer curMin = intOrNull(list.get(i).get("min_val"));
+                    String prevName = str(list.get(i - 1).get("name"), "");
+                    String curName = str(list.get(i).get("name"), "");
                     if (prevMax != null && curMin != null && curMin <= prevMax) {
-                        errors.add(e.getKey() + "：区间重叠 —— 「" + str(list.get(i - 1).get("name"), "")
-                                + "」上限 " + prevMax + " 与「" + str(list.get(i).get("name"), "")
+                        errors.add(e.getKey() + "：区间重叠 —— 「" + prevName
+                                + "」上限 " + prevMax + " 与「" + curName
                                 + "」下限 " + curMin + " 冲突");
                     }
                 }
