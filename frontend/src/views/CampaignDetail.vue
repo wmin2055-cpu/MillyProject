@@ -96,9 +96,11 @@
           <div class="stat-num" style="color:#34a853">{{ fmt(stats.ok) }}</div>
           <div class="stat-lbl">提交成功</div>
         </div>
-        <div class="stat-card">
+        <div class="stat-card" :class="{ 'stat-clickable': stats.fail > 0 }"
+             :title="stats.fail > 0 ? '点击查看失败明细' : ''"
+             @click="jumpToFailed">
           <div class="stat-num" :style="stats.fail ? 'color:#f04438' : 'color:#8b9bb0'">{{ fmt(stats.fail) }}</div>
-          <div class="stat-lbl">失败</div>
+          <div class="stat-lbl">失败<span v-if="stats.fail > 0" class="stat-more">查看明细 ›</span></div>
         </div>
         <div class="stat-card">
           <div class="stat-num" style="color:#2f7cf6">{{ fmt(stats.inflight) }}</div>
@@ -543,6 +545,17 @@ function reloadRecipients() {
   rcp.value.page = 1
   loadRecipients()
 }
+
+/** 点统计卡"失败"直接筛出失败明细并滚到表格（S3 入口） */
+async function jumpToFailed() {
+  if (!stats.value.fail) return
+  rcp.value.filter = 'failed'
+  rcp.value.page = 1
+  await loadRecipients()
+  await nextTick()
+  const el = document.querySelector('.detail-grid .page-card')
+  if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' })
+}
 function buildBreakdown(obj) {
   const entries = Object.entries(obj || {})
     .map(([code, count]) => ({ code, count: Number(count) || 0 }))
@@ -664,6 +677,9 @@ onMounted(loadPage)
 }
 .stat-num { font-size: 24px; font-weight: 700; line-height: 1.2; }
 .stat-lbl { font-size: 12.5px; color: #8b9bb0; margin-top: 4px; }
+.stat-clickable { cursor: pointer; transition: box-shadow .15s, border-color .15s; }
+.stat-clickable:hover { border-color: #f04438; box-shadow: 0 4px 14px rgba(240,68,56,.16); }
+.stat-more { color: #f04438; margin-left: 4px; }
 .progress-inner { font-size: 12.5px; font-weight: 600; color: #2f7cf6; }
 .live-hint { font-size: 12px; color: #34a853; font-weight: 400; display: flex; align-items: center; gap: 5px; }
 .live-dot {
