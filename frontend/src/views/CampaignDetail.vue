@@ -479,6 +479,14 @@ async function refreshOnce() {
 }
 
 let timer = null
+/** 页面隐藏时暂停轮询，避免后台空转（交付说明第五节约定）；回到前台自动恢复 */
+function onVisibility() {
+  if (document.hidden) {
+    stopPolling()
+  } else if (isRunning(campaign.value.status) && campaign.value.status !== 'scheduled' && !loadError.value) {
+    startPolling()
+  }
+}
 function startPolling() {
   if (timer) return
   polling.value = true
@@ -494,7 +502,11 @@ function stopPolling() {
   if (timer) { clearInterval(timer); timer = null }
   polling.value = false
 }
-onBeforeUnmount(stopPolling)
+document.addEventListener('visibilitychange', onVisibility)
+onBeforeUnmount(() => {
+  stopPolling()
+  document.removeEventListener('visibilitychange', onVisibility)
+})
 
 async function refresh() {
   refreshing.value = true
