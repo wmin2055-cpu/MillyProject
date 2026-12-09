@@ -8,6 +8,7 @@ node_modules/
 
 # 前端构建
 dist/
+dist-single/
 dist-ssr/
 
 # IDE

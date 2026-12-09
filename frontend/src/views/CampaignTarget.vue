@@ -1,5 +1,12 @@
 <template>
   <div>
+    <!-- 模拟发送提示：提交前就告诉运营"这批不会真发"（技术方案 3.4） -->
+    <el-alert v-if="simulated" type="warning" :closable="false" class="sim-banner" show-icon>
+      <template #title>
+        <b>当前后端为模拟发送模式</b>：提交后不会真实投递到收件人邮箱，只产生模拟结果。
+      </template>
+    </el-alert>
+
     <div class="page-card" style="margin-bottom:14px;display:flex;align-items:center;gap:12px">
       <el-button link @click="backToEditor">
         <el-icon><ArrowLeft /></el-icon> 返回编辑模板
@@ -20,6 +27,10 @@
           <div style="color:#8b9bb0;font-size:12.5px;margin-top:3px">
             主题：{{ editorCfg.subject || '（未填写）' }}
           </div>
+          <div class="sender-line">
+            <el-icon><Promotion /></el-icon>
+            发件人邮箱：<b>{{ senderAddress }}</b>
+          </div>
         </div>
         <div style="flex:1"></div>
         <el-button link type="primary" @click="backToEditor">返回编辑模板</el-button>
@@ -37,7 +48,7 @@
             <span class="seg-name">{{ s.name }}</span>
           </div>
           <div class="seg-cond">{{ condText(s) }}</div>
-          <div class="seg-cnt">{{ (s.cnt || 0).toLocaleString() }} 人</div>
+          <div class="seg-cnt">{{ (s.cnt || 0).toLocaleString('zh-CN') }} 人</div>
         </div>
       </div>
 
@@ -47,6 +58,9 @@
           <el-checkbox v-model="exclude.unsubscribed">排除已退订营销邮件的用户</el-checkbox>
           <el-checkbox v-model="exclude.recent7d">排除近 7 天已收到营销邮件的用户</el-checkbox>
           <el-checkbox v-model="exclude.internal">排除内部测试账号</el-checkbox>
+        </div>
+        <div class="ex-note">
+          「已退订」与「内部账号」是硬性规则：即使取消勾选，退订用户与内部账号也不会被投递。
         </div>
       </div>
     </div>
@@ -96,11 +110,13 @@
           <el-date-picker v-model="setting.scheduledAt" type="datetime"
                           placeholder="选择发送时间" format="YYYY-MM-DD HH:mm"
                           value-format="YYYY-MM-DDTHH:mm:ss+08:00" style="width:260px" />
+          <span class="field-note" v-if="!setting.scheduledAt">未选择时间将无法提交</span>
         </el-form-item>
         <el-form-item label="发送速率">
           <el-select v-model="setting.rate" style="width:220px">
             <el-option v-for="r in RATES" :key="r" :value="r" :label="r + ' 封 / 小时'" />
           </el-select>
+          <span class="field-note">发送中修改速率约 60 秒内生效，不需要重新提交批次</span>
         </el-form-item>
         <el-form-item label="邮件优先级">
           <el-select v-model="setting.priority" style="width:220px">
@@ -114,10 +130,10 @@
     <!-- 汇总条 -->
     <div class="sum-bar">
       <div class="sum-left">
-        <span class="sum-label">预计收件人总数</span>
-        <span class="sum-num">{{ estimate.total.toLocaleString() }}</span>
+        <span class="sum-label">{{ estimateNote }}</span>
+        <span class="sum-num">{{ estimate.total.toLocaleString('zh-CN') }}</span>
         <span class="sum-detail">
-          （分类 {{ estimate.segmentTotal.toLocaleString() }} − 排除 {{ estimate.excluded.toLocaleString() }}
+          （分类 {{ estimate.segmentTotal.toLocaleString('zh-CN') }} − 排除 {{ estimate.excluded.toLocaleString('zh-CN') }}
           <span v-if="picked.length"> + 单独选择 {{ picked.length }}</span>）
         </span>
       </div>
@@ -125,27 +141,37 @@
         <span v-if="estimate.total === 0" style="color:#f04438;font-size:13px;margin-right:12px">
           请至少选择一个分类或添加单人
         </span>
-        <el-button type="primary" size="large" :disabled="estimate.total === 0" @click="confirmSend">
+        <el-button type="primary" size="large" :disabled="estimate.total === 0 || !canSend"
+                   @click="confirmSend">
           确认群发
         </el-button>
       </div>
     </div>
 
     <!-- 二次确认弹窗 -->
-    <el-dialog v-model="confirmVisible" title="确认群发邮件" width="560px">
+    <el-dialog v-model="confirmVisible" title="确认群发邮件" width="580px">
       <div class="modal-warn">
         群发操作将面向所选用户分类批量发送营销邮件，请确认文案、人群与发送时间无误；发送后不可撤回。
+      </div>
+      <div v-if="simulated" class="modal-sim">
+        当前为<b>模拟发送模式</b>，确认后不会真实投递。
       </div>
       <div class="confirm-detail">
         <div class="cd-row"><span>邮件模板</span><b>{{ editorCfg.name }}</b></div>
         <div class="cd-row"><span>邮件主题</span><b>{{ editorCfg.subject || '（未填写）' }}</b></div>
-        <div class="cd-row"><span>收件人数量</span><b>{{ estimate.total.toLocaleString() }} 人</b></div>
+        <div class="cd-row"><span>发件人</span><b>{{ senderAddress }}</b></div>
+        <div class="cd-row"><span>收件人数量</span><b>{{ estimate.total.toLocaleString('zh-CN') }} 人</b></div>
         <div class="cd-row"><span>目标分类</span><b>{{ selectedNames || '仅单人' }}</b></div>
         <div class="cd-row" v-if="picked.length"><span>单独添加</span><b>{{ picked.length }} 人</b></div>
-        <div class="cd-row"><span>发送时机</span><b>{{ setting.scheduleType === 'now' ? '立即发送' : '定时 ' + setting.scheduledAt }}</b></div>
+        <div class="cd-row"><span>发送时机</span><b>{{ setting.scheduleType === 'now' ? '立即发送' : '定时 ' + (setting.scheduledAt || '未选时间') }}</b></div>
         <div class="cd-row"><span>排除规则</span><b>{{ excludeText }}</b></div>
         <div class="cd-row"><span>发送速率</span><b>{{ setting.rate }} 封 / 小时</b></div>
       </div>
+
+      <el-alert v-if="driftWarn" type="warning" :closable="false" style="margin-top:14px">
+        {{ driftWarn }}
+      </el-alert>
+
       <template #footer>
         <el-button @click="confirmVisible = false">再检查一下</el-button>
         <el-button type="success" :loading="submitting" @click="doSend">确认发送</el-button>
@@ -159,8 +185,10 @@ import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api } from '../api'
+import { useAuthStore } from '../stores/auth'
 
 const router = useRouter()
+const auth = useAuthStore()
 const RATES = [1000, 3000, 5000, 10000]
 
 const editorCfg = ref({})
@@ -172,10 +200,26 @@ const candidates = ref([])
 const searched = ref(false)
 const confirmVisible = ref(false)
 const submitting = ref(false)
+const simulated = ref(false)
+const driftWarn = ref('')
 
 const exclude = reactive({ unsubscribed: true, recent7d: false, internal: true })
 const setting = reactive({ scheduleType: 'now', scheduledAt: null, rate: 1000, priority: 'normal' })
-const estimate = reactive({ segmentTotal: 0, excluded: 0, pickedCount: 0, total: 0 })
+const estimate = reactive({ segmentTotal: 0, excluded: 0, pickedCount: 0, total: 0, exact: true })
+
+/** 只有 campaign:send 才能提交群发；无权限时按钮不渲染/不可用（M1-AC4） */
+const canSend = computed(() => auth.can('campaign:send'))
+
+const senderAddress = computed(() => {
+  const s = editorCfg.value.sender || ''
+  const m = s.match(/<([^>]+)>/)
+  return m ? m[1] : (s || '未配置发件人')
+})
+
+/** 人数口径必须说明来源：真实明细 / 估算（M2 禁止用系数估算人数） */
+const estimateNote = computed(() =>
+  estimate.exact ? '预计收件人总数（真实明细口径）' : '预计收件人总数（估算值）'
+)
 
 function condText(s) {
   const unit = s.unit === '积分' ? '积分' : '天'
@@ -207,8 +251,13 @@ function onSearch() {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(async () => {
     if (!kw.value.trim()) { candidates.value = []; searched.value = false; return }
-    candidates.value = await api.pickUsers(kw.value.trim())
-    searched.value = true
+    try {
+      candidates.value = await api.pickUsers(kw.value.trim())
+      searched.value = true
+    } catch (e) {
+      candidates.value = []
+      searched.value = true
+    }
   }, 300)
 }
 function addUser(u) {
@@ -219,20 +268,56 @@ function addUser(u) {
   searched.value = false
 }
 
-/** 人数实时估算：去重并集（方案 3.1 决策④） */
+/** 人数实时估算：去重并集 */
 async function refreshEstimate() {
-  const r = await api.estimate({
-    segments: selected.value,
-    pickedUsers: picked.value,
-    excludeRules: exclude
-  })
-  Object.assign(estimate, r)
+  try {
+    const r = await api.estimate({
+      segments: selected.value,
+      pickedUsers: picked.value,
+      excludeRules: exclude
+    })
+    Object.assign(estimate, {
+      segmentTotal: Number(r.segmentTotal ?? 0),
+      excluded: Number(r.excluded ?? 0),
+      pickedCount: Number(r.pickedCount ?? 0),
+      total: Number(r.total ?? 0),
+      // 后端若标注真实明细口径则用 exact=true；未标注时按估算展示，不误导
+      exact: r.exact !== false && r.basis !== 'estimated'
+    })
+  } catch (e) {
+    /* 拦截器已提示 */
+  }
 }
 
 async function confirmSend() {
+  if (!canSend.value) return
+  if (setting.scheduleType === 'scheduled' && !setting.scheduledAt) {
+    ElMessage.warning('请选择定时发送时间')
+    return
+  }
   await refreshEstimate()
+
+  // 提交前二次校验：展示值与实时统计差异，由 estimate 的 recheck 字段给出（S1-AC2）
+  driftWarn.value = ''
   confirmVisible.value = true
+  try {
+    const rc = await api.estimate({
+      segments: selected.value,
+      pickedUsers: picked.value,
+      excludeRules: exclude,
+      recheck: true
+    })
+    if (rc && rc.driftPct != null && Math.abs(rc.driftPct) > 5) {
+      driftWarn.value = `人数已变化：展示 ${Number(rc.displayed ?? estimate.total).toLocaleString('zh-CN')} 人，` +
+        `最新统计 ${Number(rc.total ?? 0).toLocaleString('zh-CN')} 人（差异 ${rc.driftPct}%）。` +
+        `请确认后再发送，避免发到预期之外的收件人。`
+      estimate.total = Number(rc.total ?? estimate.total)
+    }
+  } catch (e) {
+    /* 后端未提供二次校验时不阻塞提交 */
+  }
 }
+
 async function doSend() {
   submitting.value = true
   try {
@@ -252,9 +337,12 @@ async function doSend() {
       priority: setting.priority
     })
     confirmVisible.value = false
-    ElMessage.success(`已提交群发：${r.batchNo}（${r.total.toLocaleString()} 人）`)
     sessionStorage.removeItem('mailops_editor')
-    router.push('/detail/' + r.batchNo)
+    const batchNo = r.batchNo || r.batch_no
+    ElMessage.success(`已受理：${batchNo}${r.total ? `（${Number(r.total).toLocaleString('zh-CN')} 人）` : ''}`)
+    router.push('/detail/' + batchNo)
+  } catch (e) {
+    // 422（分区不存在 / 分类为空 / 服务商未配置）由拦截器展示后端文案，弹窗保持打开便于修改
   } finally { submitting.value = false }
 }
 
@@ -265,25 +353,35 @@ function backToEditor() {
 watch([selected, picked, exclude], refreshEstimate, { deep: true })
 
 onMounted(async () => {
-  segments.value = await api.listSegments()
+  try {
+    const h = await api.health()
+    simulated.value = (h.mailMode || h.mode) === 'simulated'
+  } catch (e) { /* 忽略 */ }
+
+  try {
+    segments.value = await api.listSegments()
+  } catch (e) { /* 拦截器已提示 */ }
+
   const raw = sessionStorage.getItem('mailops_editor')
   if (raw) {
-    editorCfg.value = JSON.parse(raw)
+    try { editorCfg.value = JSON.parse(raw) } catch { editorCfg.value = {} }
   } else {
     // 再次群发场景：从 reuse 取
     const reuse = sessionStorage.getItem('mailops_reuse')
     if (reuse) {
-      const r = JSON.parse(reuse)
-      editorCfg.value = {
-        name: r.name, type: r.type, subject: r.subject, sender: r.sender,
-        blocks: (() => { try { return JSON.parse(r.blocks) } catch { return [] } })(),
-        templateId: null
-      }
-      try { selected.value = JSON.parse(r.segments) } catch {}
-      try { picked.value = JSON.parse(r.picked_users) } catch {}
-      try { Object.assign(exclude, JSON.parse(r.exclude_rules)) } catch {}
-      setting.rate = r.rate_per_hour || 1000
-      setting.priority = r.priority || 'normal'
+      try {
+        const r = JSON.parse(reuse)
+        editorCfg.value = {
+          name: r.name, type: r.type, subject: r.subject, sender: r.sender,
+          blocks: (() => { try { return JSON.parse(r.blocks) } catch { return [] } })(),
+          templateId: null
+        }
+        selected.value = JSON.parse(r.segments) || []
+        picked.value = JSON.parse(r.picked_users) || []
+        Object.assign(exclude, JSON.parse(r.exclude_rules) || {})
+        setting.rate = r.rate_per_hour || 1000
+        setting.priority = r.priority || 'normal'
+      } catch (e) { /* 忽略坏数据 */ }
     }
   }
   await refreshEstimate()
@@ -300,6 +398,11 @@ onMounted(async () => {
   display: flex; align-items: center; justify-content: center; font-size: 12px; flex-shrink: 0;
 }
 .tpl-row { display: flex; align-items: center; }
+.sender-line {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 12.5px; color: #6b7a90; margin-top: 5px;
+}
+.sender-line b { color: #2f7cf6; }
 .seg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
 .seg-card {
   border: 1.5px solid #e6ebf2; border-radius: 9px; padding: 13px 15px; cursor: pointer;
@@ -314,6 +417,7 @@ onMounted(async () => {
 .exclude-box { margin-top: 18px; padding-top: 16px; border-top: 1px dashed #e6ebf2; }
 .ex-title { font-size: 13px; font-weight: 600; color: #6b7a90; margin-bottom: 10px; }
 .ex-list { display: flex; gap: 26px; flex-wrap: wrap; }
+.ex-note { font-size: 12px; color: #a0713a; margin-top: 10px; line-height: 1.7; }
 .cand-box, .picked-box { margin-top: 12px; border: 1px solid #e6ebf2; border-radius: 8px; overflow: hidden; }
 .picked-box { border-color: #cfe0fa; background: #fafcff; }
 .pk-title { padding: 9px 14px; font-size: 12.5px; font-weight: 600; color: #2f7cf6; background: #f2f7ff; }
@@ -327,6 +431,7 @@ onMounted(async () => {
 .cand-email { color: #8b9bb0; font-size: 12.5px; }
 .cand-tier { color: #6b7a90; font-size: 12px; margin-right: 10px; }
 .cand-credits { color: #f79009; font-size: 12px; }
+.field-note { font-size: 12px; color: #8b9bb0; margin-left: 10px; }
 .sum-bar {
   position: sticky; bottom: 0; background: #fff; border: 1px solid #e6ebf2;
   border-radius: 10px; padding: 15px 20px; display: flex; align-items: center;
@@ -339,10 +444,15 @@ onMounted(async () => {
 .sum-right { margin-left: auto; display: flex; align-items: center; }
 .modal-warn {
   background: #fffbf0; border: 1px solid #ffe4b3; border-radius: 6px;
-  padding: 11px 14px; font-size: 13px; color: #a0713a; line-height: 1.7; margin-bottom: 16px;
+  padding: 11px 14px; font-size: 13px; color: #a0713a; line-height: 1.7; margin-bottom: 12px;
+}
+.modal-sim {
+  background: #fdeceb; border: 1px solid #f7c9c6; border-radius: 6px;
+  padding: 10px 14px; font-size: 13px; color: #c0281d; line-height: 1.7; margin-bottom: 14px;
 }
 .confirm-detail { font-size: 13px; line-height: 2.2; }
 .cd-row { display: flex; }
 .cd-row span { width: 100px; color: #8b9bb0; flex-shrink: 0; }
-.cd-row b { color: #1f2d3d; font-weight: 600; }
+.cd-row b { color: #1f2d3d; font-weight: 600; word-break: break-all; }
+.sim-banner { margin-bottom: 14px; }
 </style>

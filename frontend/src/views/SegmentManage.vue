@@ -5,6 +5,7 @@
         <el-icon><InfoFilled /></el-icon>
         <span style="font-size:13px;color:#6b7a90;line-height:1.7">
           分类由系统预置，<b>不可新增或删除</b>，仅可调整各分类的筛选条件阈值；保存后群发用户选择页同步生效。
+          <b v-if="!auth.can('segment:manage')" style="color:#f79009">当前账号为只读，无法保存修改。</b>
         </span>
       </div>
     </div>
@@ -38,10 +39,10 @@
               <div v-else style="display:flex;align-items:center;gap:8px">
                 <span style="font-size:13px;color:#6b7a90">{{ row.unit === '积分' ? '积分' : '天数' }}</span>
                 <el-input-number v-model="row.min_val" :min="0" :controls="false"
-                                 style="width:96px" size="small" />
+                                 style="width:96px" size="small" :disabled="!canEdit" />
                 <span v-if="row.op === 'range'" style="color:#8b9bb0">～</span>
                 <el-input-number v-if="row.op === 'range'" v-model="row.max_val" :min="0" :controls="false"
-                                 style="width:96px" size="small" />
+                                 style="width:96px" size="small" :disabled="!canEdit" />
                 <span v-else style="color:#8b9bb0">及以上</span>
               </div>
             </template>
@@ -53,9 +54,10 @@
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="预估人数" width="120" align="right">
+          <el-table-column label="人数" width="130" align="right">
             <template #default="{ row }">
-              <span style="font-weight:600">{{ (row.cnt || 0).toLocaleString() }}</span>
+              <span style="font-weight:600">{{ (row.cnt || 0).toLocaleString('zh-CN') }}</span>
+              <span v-if="row.recomputing" class="recalc-tag">重算中</span>
             </template>
           </el-table-column>
           <el-table-column prop="updated" label="更新时间" width="120" />
@@ -63,18 +65,20 @@
       </div>
 
       <div class="action-bar">
-        <el-button @click="reset" :loading="resetting">恢复默认阈值</el-button>
-        <el-button type="primary" @click="save" :loading="saving">保存阈值</el-button>
+        <el-button @click="reset" :loading="resetting" :disabled="!canEdit">恢复默认阈值</el-button>
+        <el-button type="primary" @click="save" :loading="saving" :disabled="!canEdit">保存阈值</el-button>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '../api'
+import { useAuthStore } from '../stores/auth'
 
+const auth = useAuthStore()
 const items = ref([])
 const errors = ref([])
 const savedMsg = ref('')
@@ -82,10 +86,12 @@ const saving = ref(false)
 const resetting = ref(false)
 const dims = ['积分剩余量', '最近登录时间', '付费状态']
 
+/** 阈值维护是管理员专属（方案 5.3）；运营与只读看不到/不能用保存按钮 */
+const canEdit = computed(() => auth.can('segment:manage'))
+
 const itemsByDim = d => items.value.filter(i => i.dim === d)
 const opLabel = op => ({ gte: '单阈值 ≥', range: '区间', fixed: '固定条件' }[op] || op)
 
-/** 条件说明文案实时联动（PRD 4.3.3） */
 function condText(row) {
   if (row.op === 'fixed') return '累计付费金额 = 0'
   const unit = row.unit === '积分' ? '积分' : '天'
@@ -101,7 +107,19 @@ function condInvalid(row) {
 }
 
 async function load() {
-  items.value = await api.listSegmentsManage()
+  // 只读账号（segment:read 但无 segment:manage）不能用 /segments/manage（403）。
+  // 用只读接口拼出同样的表格结构，保证"能看不能改"。
+  if (canEdit.value) {
+    items.value = await api.listSegmentsManage()
+    return
+  }
+  const [defs, stats] = await Promise.all([api.listSegments(), api.segmentStats()])
+  const cntById = Object.fromEntries((stats || []).map(s => [s.segment_id, s.cnt]))
+  items.value = (defs || []).map(d => ({
+    ...d,
+    cnt: cntById[d.id] ?? 0,
+    updated: ''
+  }))
 }
 async function save() {
   errors.value = []
@@ -120,6 +138,8 @@ async function save() {
     savedMsg.value = r.message || '阈值已保存，人数将异步重算'
     ElMessage.success('保存成功')
     await load()
+  } catch (e) {
+    /* 拦截器已提示（403 等） */
   } finally { saving.value = false }
 }
 async function reset() {
@@ -129,7 +149,7 @@ async function reset() {
     ElMessage.success('已恢复默认阈值')
     errors.value = []; savedMsg.value = ''
     await load()
-  } finally { resetting.value = false }
+  } catch (e) { /* 拦截器已提示 */ } finally { resetting.value = false }
 }
 
 onMounted(load)
@@ -144,6 +164,10 @@ onMounted(load)
 .op-tag {
   font-size: 12px; background: #eef1f5; color: #6b7a90;
   padding: 2px 9px; border-radius: 12px;
+}
+.recalc-tag {
+  margin-left: 6px; font-size: 11.5px; color: #2f7cf6;
+  background: #e8f1fe; padding: 1px 7px; border-radius: 10px;
 }
 .action-bar {
   display: flex; justify-content: flex-end; gap: 10px;

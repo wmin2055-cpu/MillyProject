@@ -60,6 +60,10 @@ body {
 .s-发送中 { background: #e8f1fe; color: #2f7cf6; }
 .s-定时待发送 { background: #fef3e0; color: #f79009; }
 .s-发送失败 { background: #fdeceb; color: #f04438; }
+.s-已取消 { background: #eef1f5; color: #6b7a90; }
+.s-草稿 { background: #eef1f5; color: #6b7a90; }
+.s-模拟完成 { background: #fef3e0; color: #a0713a; }
+.s-模拟失败 { background: #fdeceb; color: #c0281d; }
 
 .email-frame {
   background: var(--mailops-email-bg); border-radius: 10px;
@@ -70,4 +74,27 @@ body {
 .preview-subject {
   color: #c9b5d6; font-size: 13px; padding: 4px 14px 10px; border-bottom: 1px solid #3a1c47;
   margin-bottom: 14px; font-weight: 500;
+}
+
+/* ---------- 窄屏适配（≤900px）：侧边栏收成顶部横条，内容区占满 ---------- */
+@media (max-width: 900px) {
+  .app-shell { flex-direction: column; }
+  .app-sidebar {
+    width: 100%; flex-direction: row; align-items: center;
+    padding: 8px 10px; overflow-x: auto; gap: 4px;
+  }
+  .side-logo { border-bottom: none; padding: 0 8px 0 2px; flex-shrink: 0; }
+  .side-logo span { display: none; }             /* 窄屏只留 logo 徽标 */
+  .side-item {
+    padding: 8px 10px; border-left: none; border-radius: 8px;
+    white-space: nowrap; font-size: 13px; flex-shrink: 0;
+  }
+  .side-user {
+    margin: 0 0 0 auto; padding: 0; border-top: none;
+    display: flex; align-items: center; gap: 8px; flex-shrink: 0;
+  }
+  .side-user-line { gap: 5px; }
+  .side-user-name { max-width: 76px; }
+  .app-main { padding: 12px; }
+  .page-card { padding: 14px; }
 }

@@ -10,9 +10,16 @@
       <span v-if="code" style="color:#8b9bb0;font-size:12.5px">编码 {{ code }}</span>
       <div style="flex:1"></div>
       <el-button @click="$router.push('/campaigns')">取消</el-button>
-      <el-button @click="saveDraft" :loading="saving">保存草稿</el-button>
-      <el-button type="primary" @click="goSend" :loading="saving">保存并去群发</el-button>
+      <el-button v-if="canEdit" @click="saveDraft" :loading="saving">保存草稿</el-button>
+      <el-button v-if="canEdit" type="primary" @click="goSend" :loading="saving">保存并去群发</el-button>
     </div>
+
+    <!-- 模拟发送模式提示：提交前就说清不会真发（技术方案 3.4） -->
+    <el-alert v-if="simulated" type="warning" :closable="false" class="sim-banner" show-icon>
+      <template #title>
+        <b>当前为模拟发送模式</b>：提交群发后不会真实投递，结果仅为模拟数据。
+      </template>
+    </el-alert>
 
     <div class="editor-grid">
       <!-- 左：配置区 -->
@@ -34,6 +41,13 @@
             </el-form-item>
             <el-form-item label="发件人名称">
               <el-input v-model="form.sender" />
+            </el-form-item>
+            <el-form-item label="发件人邮箱">
+              <div class="sender-preview">
+                <el-icon><Promotion /></el-icon>
+                <span>实际投递使用：<b>{{ senderAddress }}</b></span>
+                <span class="sender-hint">（由服务器发信配置决定，批次提交后按此地址发出）</span>
+              </div>
             </el-form-item>
             <el-form-item label="启用状态">
               <el-switch v-model="form.enabled" />
@@ -165,14 +179,16 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, watch, nextTick, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, onMounted, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import Sortable from 'sortablejs'
 import { api } from '../api'
+import { useAuthStore } from '../stores/auth'
 
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
 
 const TYPES = ['回流促活', '营销转化', '活动通知', '系统通知']
 const ADDABLE = ['text', 'media', 'article', 'promo', 'community']
@@ -181,6 +197,8 @@ const BLOCK_LABEL = {
   media: '图文 / 媒体', promo: '导流按钮', community: '社群入口', footer: '页脚'
 }
 
+const canEdit = computed(() => auth.can('template:write'))
+const simulated = ref(false)
 const templateId = ref(route.params.id || null)
 const code = ref('')
 const saving = ref(false)
@@ -193,6 +211,14 @@ let debounceTimer = null
 const form = reactive({
   name: '', type: '营销转化', subject: '', sender: 'Milly Studio', enabled: true
 })
+
+/** 显示实际发信地址：让运营知道用哪个地址发（需求 4.2 二期新增期望） */
+const senderAddress = computed(() => {
+  const s = form.sender || ''
+  const m = s.match(/<([^>]+)>/)
+  return m ? m[1] : (s || mailFrom.value || '未配置发件人')
+})
+const mailFrom = ref('')
 
 const blocks = ref([])
 
@@ -311,6 +337,13 @@ async function goSend() {
 }
 
 onMounted(async () => {
+  // 发送模式：用于顶部横幅（拿不到就不显示，不阻塞编辑器）
+  try {
+    const h = await api.health()
+    simulated.value = (h.mailMode || h.mode) === 'simulated'
+    mailFrom.value = h.mailFrom || h.from || ''
+  } catch (e) { /* 忽略 */ }
+
   // 先同步建好默认骨架，避免用户输入被后续异步初始化覆盖
   initSkeleton()
   await nextTick()
@@ -353,6 +386,13 @@ onBeforeUnmount(() => { clearTimeout(debounceTimer); sortable?.destroy() })
   display: flex; align-items: center; gap: 10px;
 }
 .hint { font-size: 12px; color: #8b9bb0; font-weight: 400; }
+.sender-preview {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  font-size: 13px; color: #6b7a90;
+}
+.sender-preview b { color: #2f7cf6; }
+.sender-hint { font-size: 12px; color: #8b9bb0; }
+.sim-banner { margin-bottom: 12px; }
 .block-list { display: flex; flex-direction: column; gap: 10px; }
 .block-item {
   border: 1px solid #e6ebf2; border-radius: 8px; padding: 12px 14px; background: #fbfcfe;
