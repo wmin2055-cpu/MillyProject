@@ -269,13 +269,22 @@ function addUser(u) {
 }
 
 /** 人数实时估算：去重并集 */
+let estSeq = 0
 async function refreshEstimate() {
+  // 无任何选择时后端返回 422（空选择校验）；此时人数应归零，而不是残留上一次的估算值
+  if (!selected.value.length && !picked.value.length) {
+    estSeq++                       // 作废在途请求，避免旧响应把 0 又改回去
+    Object.assign(estimate, { segmentTotal: 0, excluded: 0, pickedCount: 0, total: 0, exact: true })
+    return
+  }
+  const seq = ++estSeq
   try {
     const r = await api.estimate({
       segments: selected.value,
       pickedUsers: picked.value,
       excludeRules: exclude
     })
+    if (seq !== estSeq) return       // 期间选择又变了，丢弃这次结果
     Object.assign(estimate, {
       segmentTotal: Number(r.segmentTotal ?? 0),
       excluded: Number(r.excluded ?? 0),

@@ -69,9 +69,19 @@ async function submit() {
   loading.value = true
   try {
     await auth.login(form.username.trim(), form.password)
-    const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/')
-      ? route.query.redirect
-      : '/campaigns'
+    // 来源路径优先取 query（兼容旧链接），其次取路由守卫写入的 sessionStorage
+    let redirect = ''
+    try {
+      const saved = sessionStorage.getItem('mailops_after_login')
+      if (saved) {
+        sessionStorage.removeItem('mailops_after_login')
+        redirect = saved
+      }
+    } catch (e) { /* 隐私模式禁用 storage 时忽略 */ }
+    if (!redirect && typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/')) {
+      redirect = route.query.redirect
+    }
+    if (!redirect || redirect.startsWith('/login') || redirect.startsWith('/403')) redirect = '/campaigns'
     router.replace(redirect)
   } catch (e) {
     // 后端统一文案"账号或密码错误"，不暴露账号是否存在（需求 4.1 异常分支）

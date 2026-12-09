@@ -60,9 +60,28 @@ cd backend && mvn test
 # 全链路验证（需后端与数据库已启动）
 cd backend && ./verify.sh
 
-# 前端生产构建
+# 前端生产构建（按路由分包）→ frontend/dist/
 cd frontend && npm run build
 ```
+
+### 5. 打包（前端内嵌进 jar）
+
+前端产物要由 Spring Boot 直接托管，必须打成单包并放进 `resources/static/`。这一步以前靠人工拷贝，漏拷或拷成分包产物会让 jar 里 `index.html` 引用的 `app.js` 不存在 → 白屏。现在固定为脚本：
+
+```bash
+# 单包构建 → 同步到 backend/src/main/resources/static → 自校验
+bash scripts/build-frontend.sh
+
+# 打包（必须带 clean：target/classes/static 是增量复制，只增不删）
+cd backend && mvn clean package -DskipTests
+
+# 校验 jar 内嵌的前端确实是本次单包产物、无旧分包残留
+bash scripts/build-frontend.sh --verify-jar
+```
+
+其他用法：`--keep` 只构建不动 static；`--verify` 只校验 static 与 `frontend/dist-single` 是否一致。
+
+两种构建模式输出到不同目录（`dist/` 与 `dist-single/`），互不覆盖，见 `frontend/vite.config.js` 注释。
 
 ## 功能范围（P1–P5）
 

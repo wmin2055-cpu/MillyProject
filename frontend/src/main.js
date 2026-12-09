@@ -18,16 +18,13 @@ app.use(pinia)
 app.use(router)
 app.use(ElementPlus, { locale: zhCn })
 
-// 任意接口返回 401：清本地用户 + 回登录页（保留来源路径便于登录后跳回）
+// 任意接口返回 401：清本地用户 + 回登录页（登录页不带 query，保持 M1-AC1 的 URL 干净）
 setUnauthorizedHandler(() => {
   const auth = useAuthStore(pinia)
   auth.clear()
   const current = router.currentRoute.value
   if (current.name !== 'login') {
-    router.replace({
-      name: 'login',
-      query: current.fullPath && current.fullPath !== '/' ? { redirect: current.fullPath } : {}
-    })
+    router.replace({ name: 'login' })
   }
 })
 

@@ -75,7 +75,13 @@ router.beforeEach(async to => {
   }
 
   if (!auth.isLoggedIn) {
-    return { name: 'login', query: { redirect: to.fullPath } }
+    // M1-AC1 要求登录页 URL 不残留业务页，来源路径走 sessionStorage 而非 query
+    try {
+      if (to.fullPath && to.fullPath !== '/' && to.fullPath !== '/campaigns') {
+        sessionStorage.setItem('mailops_after_login', to.fullPath)
+      }
+    } catch (e) { /* 隐私模式禁用 storage 时忽略 */ }
+    return { name: 'login' }
   }
 
   if (to.meta.perm && !auth.can(to.meta.perm)) {
