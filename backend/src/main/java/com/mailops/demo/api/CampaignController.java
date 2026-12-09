@@ -11,6 +11,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.bind.annotation.*;
 
 import java.sql.*;
@@ -381,9 +383,14 @@ public class CampaignController {
         // 立即批次：提交后台集合构建
         if ("now".equals(scheduleType)) {
             jdbc.update("UPDATE mail_batch SET started_at = now() WHERE id = ?", batchId);
-            buildExecutor.submit(new BuildExecutor.BuildTask(
+            // 必须等事务提交后再交给后台线程：构建线程是另一条连接，
+            // 在本方法事务提交前看不到这条 mail_batch，写 mail_batch_slice 会
+            // 撞 mail_batch_slice_batch_id_fkey 外键违约，批次直接转 failed
+            // （QA 报告的 P1-1「构建随机卡死/失败」就是这个竞态）。
+            BuildExecutor.BuildTask task = new BuildExecutor.BuildTask(
                     batchId, segIds, picked, exclUnsub, exclInternal, exclRecent7d,
-                    sliceSize(body)));
+                    sliceSize(body));
+            submitAfterCommit(task);
         }
 
         audit("mail_batch", batchNo, "create", operatorId, null, name);
@@ -649,6 +656,40 @@ public class CampaignController {
         }
         // 极端并发下兜底：加纳秒后缀，保证唯一
         return String.format("B%s-%02d", date, System.nanoTime() % 100000);
+    }
+
+    /**
+     * 事务提交后再把构建任务交给后台线程（修复 P1-1 构建竞态）。
+     *
+     * 背景：createCampaign 带 @Transactional，构建线程用的是另一条连接。
+     * 若在事务内 submit，构建线程读不到尚未提交的 mail_batch 行，
+     * assignSlices 写 mail_batch_slice 时触发
+     * mail_batch_slice_batch_id_fkey 外键违约，批次被标成 failed（明细全 pending）。
+     * 没有事务上下文时（理论上不会发生）直接提交即可。
+     */
+    private void submitAfterCommit(BuildExecutor.BuildTask task) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            buildExecutor.submit(task);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    buildExecutor.submit(task);
+                } catch (Exception e) {
+                    // 事务已提交、批次已落库：队列满也不能把 429 抛给调用方（响应已成型），
+                    // 改为把批次标成 failed，运营可在详情页看到原因并用「重试」恢复。
+                    org.slf4j.LoggerFactory.getLogger(CampaignController.class)
+                            .error("批次 {} 构建任务提交失败", task.batchId(), e);
+                    jdbc.update(
+                        "UPDATE mail_batch SET build_status = 'failed', last_error = ?, " +
+                        "       status = CASE WHEN status = 'sending' THEN 'failed' ELSE status END, " +
+                        "       finished_at = COALESCE(finished_at, now()) WHERE id = ?",
+                        "构建任务提交失败：" + e.getMessage(), task.batchId());
+                }
+            }
+        });
     }
 
     private int sliceSize(Map<String, Object> body) {

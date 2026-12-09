@@ -286,6 +286,53 @@ JSON
 fi
 
 # ---------------------------------------------------------------
+grp "5c. 构建竞态（P1-1 回归：提交即构建，不得 FK 违约）"
+# ---------------------------------------------------------------
+# 缺陷：createCampaign 带 @Transactional，构建任务在事务提交前就交给后台线程，
+# 构建线程读不到未提交的 mail_batch 行，写 mail_batch_slice 撞外键违约
+# （mail_batch_slice_batch_id_fkey），批次转 failed 或永久停在 building。
+# 这同时也是第 9 组「低速率批次 next_at 推进」偶发失败的根因。
+if [ "$GRP_ON" = "1" ]; then
+  login admin 'Admin@12345' >/dev/null 2>&1
+  # 本组自带的提交报文（第 8 组才生成 /tmp/hv-batch.json，此处不能依赖它）
+  cat >/tmp/hv-race.json <<'JSON'
+{
+  "name":"verify 构建竞态探测","type":"营销转化","subject":"【verify】构建竞态",
+  "sender":"Milly Studio <no-reply@example.com>",
+  "segments":["high"],"excludeRules":{"unsubscribed":true,"internal":true},
+  "scheduleType":"now","rate":10000,"priority":"normal","sliceSize":500,"confirmed":true,
+  "blocks":[{"type":"text","id":"t1","on":true,"order":2,"content":"hi ${nickname}"}]
+}
+JSON
+  RACE_N=8
+  RACE_OK=0; RACE_BAD=0; RACE_BN=""
+  for k in $(seq 1 $RACE_N); do
+    RBN=$(curl -s -b $CK -X POST "$API/campaigns" -H 'Content-Type: application/json' \
+          --data-binary @/tmp/hv-race.json | J 'd["batchNo"]')
+    case "$RBN" in B*) RACE_BN="$RACE_BN $RBN";; *) RACE_BAD=$((RACE_BAD+1)); continue;; esac
+    ST=""
+    for i in $(seq 1 15); do
+      ST=$(q "select build_status from mail_batch where batch_no='$RBN'")
+      case "$ST" in done|failed) break;; esac
+      sleep 1
+    done
+    [ "$ST" = "done" ] && RACE_OK=$((RACE_OK+1)) || RACE_BAD=$((RACE_BAD+1))
+  done
+  chk "连续 $RACE_N 次立即提交全部构建完成（done）" "$RACE_OK" "$RACE_N"
+  chk "构建失败/卡死数为 0" "$RACE_BAD" "0"
+  FK_N=$(q "select count(*) from mail_batch where created_at > now() - interval '5 minutes' and coalesce(last_error,'') like '%mail_batch_slice_batch_id_fkey%'")
+  chk "无 mail_batch_slice 外键违约批次（旧缺陷铁证）" "$FK_N" "0"
+  # 清理：先 pause 再删（sending 状态不允许直接删除）
+  for b in $RACE_BN; do
+    curl -s -b $CK -o /dev/null -X POST "$API/campaigns/$b/pause" 2>/dev/null
+    curl -s -b $CK -o /dev/null -X DELETE "$API/campaigns/$b" 2>/dev/null
+  done
+  chk "竞态探测批次已清理" \
+      "$(q "select count(*) from mail_batch where name='verify 构建竞态探测'")" "0"
+  rm -f /tmp/hv-race.json
+fi
+
+# ---------------------------------------------------------------
 grp "6. 渲染器"
 # ---------------------------------------------------------------
 if [ "$GRP_ON" = "1" ]; then
