@@ -25,13 +25,19 @@ public class DemoController {
     private final JdbcTemplate jdbc;
     private final MailChannel mailChannel;
     private final SendWorker sendWorker;
+    private final com.mailops.demo.service.DemoSourcePolicy demoPolicy;
+    private final com.mailops.demo.service.DemoUserRepository demoUsers;
 
     public DemoController(MailRenderer renderer, JdbcTemplate jdbc,
-                          MailChannel mailChannel, SendWorker sendWorker) {
+                          MailChannel mailChannel, SendWorker sendWorker,
+                          com.mailops.demo.service.DemoSourcePolicy demoPolicy,
+                          com.mailops.demo.service.DemoUserRepository demoUsers) {
         this.renderer = renderer;
         this.jdbc = jdbc;
         this.mailChannel = mailChannel;
         this.sendWorker = sendWorker;
+        this.demoPolicy = demoPolicy;
+        this.demoUsers = demoUsers;
     }
 
     /** 预览接口：编辑器每次变更防抖后调用，与群发使用同一个渲染器 */
@@ -64,6 +70,9 @@ public class DemoController {
             r.put("mailConfigError", mailChannel.configError());
         }
         r.put("mailChannel", mailChannel.describe());
+        // M2-AC7 部署核查口径：先看这两个字段，再看能不能提交批次
+        r.put("recipientSource", "demo_users");
+        r.put("demoSourceAllowed", demoPolicy.allowed());
         r.put("worker", sendWorker.stats());
         return r;
     }
@@ -115,20 +124,6 @@ public class DemoController {
     @GetMapping("/users/search")
     @RequirePermission({"segment:read"})
     public List<Map<String, Object>> searchUsers(@RequestParam String kw) {
-        // 两字词（含中文）trigram 无法形成三字符窗口，similarity 计分失效，改走前缀匹配
-        if (kw != null && kw.length() <= 2) {
-            return jdbc.queryForList(
-                "SELECT id, nick, email, credits FROM demo_users " +
-                "WHERE nick ILIKE ? || '%' OR nick ILIKE '%' || ? || '%' " +
-                "   OR email ILIKE ? || '%' OR email ILIKE '%' || ? || '%' " +
-                "ORDER BY (CASE WHEN nick ILIKE ? || '%' OR email ILIKE ? || '%' THEN 0 ELSE 1 END) " +
-                "LIMIT 20",
-                kw, kw, kw, kw, kw, kw);
-        }
-        return jdbc.queryForList(
-            "SELECT id, nick, email, credits FROM demo_users " +
-            "WHERE nick ILIKE '%' || ? || '%' OR email ILIKE '%' || ? || '%' " +
-            "ORDER BY similarity(nick, ?) DESC LIMIT 20",
-            kw, kw, kw);
+        return demoUsers.search(kw);
     }
 }

@@ -217,4 +217,41 @@ class CoreLogicTest {
                 .replace("=", "").replace("+", "-").replace("/", "_");
         assertEquals(expected, p.unsubscribeToken(11, 22));
     }
+
+    // ---------- 演示数据源开关（M2-AC7，fail-closed） ----------
+
+    @Test
+    @DisplayName("M2-AC7：未配置 mail.allow-demo-source 时演示数据源为禁止（fail-closed）")
+    void demoSourceDefaultsToDenied() {
+        assertFalse(DemoSourcePolicy.parse(null), "未配置必须视为禁止，否则生产静默发错人");
+        assertFalse(new DemoSourcePolicy((String) null).allowed());
+        // 拒绝时抛出 422 VALIDATION_FAILED，且错误信息里带上可执行的修复指引
+        ApiException e = assertThrows(ApiException.class,
+                () -> new DemoSourcePolicy((String) null).assertAllowed("提交群发"));
+        assertEquals(422, e.status());
+        assertEquals("VALIDATION_FAILED", e.code());
+        assertTrue(e.getMessage().contains("MAIL_ALLOW_DEMO_SOURCE"), "错误信息要告诉运维怎么开");
+        assertTrue(e.getMessage().contains("M2-AC7"));
+    }
+
+    @Test
+    @DisplayName("M2-AC7：只有显式 true 才放行；模糊值（yes/1/空串/拼错）一律禁止")
+    void demoSourceOnlyExplicitTrue() {
+        assertTrue(DemoSourcePolicy.parse("true"));
+        assertTrue(DemoSourcePolicy.parse(" TRUE "), "忽略大小写与首尾空白");
+        assertTrue(new DemoSourcePolicy("true").allowed());
+
+        assertFalse(DemoSourcePolicy.parse("false"));
+        assertFalse(DemoSourcePolicy.parse(""), "空串不能当 true");
+        assertFalse(DemoSourcePolicy.parse("yes"));
+        assertFalse(DemoSourcePolicy.parse("1"));
+        assertFalse(DemoSourcePolicy.parse("ture"), "拼写错误不能放行");
+    }
+
+    @Test
+    @DisplayName("M2-AC7：显式开启后不再拦截（演示环境需要能提交）")
+    void demoSourceAllowsWhenExplicitlyEnabled() {
+        DemoSourcePolicy p = new DemoSourcePolicy("true");
+        assertDoesNotThrow(() -> p.assertAllowed("提交群发"));
+    }
 }

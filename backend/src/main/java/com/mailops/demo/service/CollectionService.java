@@ -24,6 +24,9 @@ import java.util.Map;
  *
  * 数据源：当前为 demo_users 演示表。二期上线前需换客户用户中心只读库，
  * 换数据源只改 {@link #DATA_SOURCE} 与 {@link #segmentCondition} 两处。
+ *
+ * M2-AC7：本类所有读/写 {@link #DATA_SOURCE} 的入口都先过 {@link DemoSourcePolicy#assertAllowed}，
+ * 未显式开启演示数据源（默认关闭）时直接 422，不产生批次、不算出人数。
  */
 @Service
 public class CollectionService {
@@ -31,7 +34,7 @@ public class CollectionService {
     private static final Logger log = LoggerFactory.getLogger(CollectionService.class);
 
     /** 收件人来源表。M2-AC7：生产配置指向 demo_users 时必须显式拒绝——见 {@link #assertNotDemoSource} */
-    private static final String DATA_SOURCE = "demo_users";
+    private static final String DATA_SOURCE = DemoSourcePolicy.DEMO_TABLE;
 
     /** 分类维度 → 用户表字段。7 个预置分类只涉及这三个维度，不做自定义表达式 */
     private static final Map<String, String> DIM_COLUMN = Map.of(
@@ -41,9 +44,11 @@ public class CollectionService {
     );
 
     private final JdbcTemplate jdbc;
+    private final DemoSourcePolicy demoPolicy;
 
-    public CollectionService(JdbcTemplate jdbc) {
+    public CollectionService(JdbcTemplate jdbc, DemoSourcePolicy demoPolicy) {
         this.jdbc = jdbc;
+        this.demoPolicy = demoPolicy;
     }
 
     /**
@@ -54,6 +59,8 @@ public class CollectionService {
     public long build(long batchId, List<String> segments, List<Map<String, Object>> pickedUsers,
                       boolean excludeUnsubscribed, boolean excludeInternal, boolean excludeRecent7d,
                       int sliceSize) {
+        // M2-AC7：未显式开启演示数据源 → 422，不产生批次
+        demoPolicy.assertAllowed("提交群发");
         List<String> segs = segments == null ? List.of() : segments;
         List<Map<String, Object>> picked = pickedUsers == null ? List.of() : pickedUsers;
         if (segs.isEmpty() && picked.isEmpty()) {
@@ -219,6 +226,8 @@ public class CollectionService {
      */
     public long estimate(List<String> segments, List<Map<String, Object>> pickedUsers,
                          boolean excludeUnsubscribed, boolean excludeInternal, boolean excludeRecent7d) {
+        // M2-AC7：估算与提交同口径，未开启演示数据源同样拒绝（否则前端能算出人数却提交失败，口径割裂）
+        demoPolicy.assertAllowed("人数估算");
         List<String> segs = segments == null ? List.of() : segments;
         List<Map<String, Object>> picked = pickedUsers == null ? List.of() : pickedUsers;
         if (segs.isEmpty() && picked.isEmpty()) return 0;
@@ -278,6 +287,8 @@ public class CollectionService {
 
     /** 分类人数重算（S1）：按 segment_def 当前阈值真实统计，写入 segment_stats，失败不静默 */
     public int recomputeSegmentStats() {
+        // M2-AC7：重算会读演示表，同样受开关约束
+        demoPolicy.assertAllowed("分类人数重算");
         List<Map<String, Object>> defs = jdbc.queryForList(
             "SELECT id, dim, op, min_val, max_val FROM segment_def");
         int n = 0;
@@ -308,19 +319,21 @@ public class CollectionService {
         }
     }
 
-    /** M2-AC7：生产配置指向演示表时必须显式拒绝，不产生批次 */
+    /**
+     * M2-AC7 判定入口，保留给调用方在"产生任何副作用之前"先拦截（不产生批次、不落库）。
+     *
+     * 判定规则与 {@link DemoSourcePolicy} 一致：仅当数据源确为演示表时才需要开关放行；
+     * 若将来 {@link #DATA_SOURCE} 换成用户中心只读库，本方法天然不再拦截。
+     */
     public void assertNotDemoSource() {
-        if ("demo_users".equals(DATA_SOURCE) && !demoAllowed()) {
-            throw ApiException.invalid(List.of(
-                "收件人来源被配置为演示表 demo_users，生产环境禁止使用（M2-AC7）。请配置用户中心只读库"));
+        if (DemoSourcePolicy.DEMO_TABLE.equals(DATA_SOURCE)) {
+            demoPolicy.assertAllowed("提交群发");
         }
     }
 
-    private boolean demoAllowed() {
-        // 二期本地演示允许；上线时通过 mail.allow-demo-source=false 关闭
-        return Boolean.parseBoolean(
-                System.getProperty("mail.allow-demo-source",
-                        System.getenv().getOrDefault("MAIL_ALLOW_DEMO_SOURCE", "true")));
+    /** 当前数据源是否演示表（供 /api/health 展示与部署核查） */
+    public boolean isDemoSource() {
+        return DemoSourcePolicy.DEMO_TABLE.equals(DATA_SOURCE);
     }
 
     private static LocalDate currentMonth() {

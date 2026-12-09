@@ -25,6 +25,7 @@ set -uo pipefail
 TOOLS=${TOOLS:-/opt/data/tools}
 APP=${APP:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
 PORT=${PORT:-8091}
+PORT2=${PORT2:-8092}
 DB_URL=${DB_URL:-"postgresql://mailops@127.0.0.1:5432/mailops"}
 ONLY=${2:-}
 
@@ -121,7 +122,10 @@ chk "明细唯一索引存在" "$(q "select count(*) from pg_indexes where index
 grp "3. 应用启动"
 # ---------------------------------------------------------------
 pkill -9 -f "mailops-demo-0.1.0.jar.*$PORT" 2>/dev/null; sleep 1
-java -Xmx700m -jar "$JAR" --server.port=$PORT >/tmp/hv-app.log 2>&1 &
+# 显式开启演示数据源（M2-AC7）：本脚本用 demo_users 当收件人来源，
+# 演示/测试环境的正确姿势就是显式打开；默认值 false 留给生产。
+# 第 5b 组另起一个**不设该变量**的实例来验证 fail-closed 行为。
+MAIL_ALLOW_DEMO_SOURCE=true java -Xmx700m -jar "$JAR" --server.port=$PORT >/tmp/hv-app.log 2>&1 &
 APP_PID=$!
 UP=0
 for i in $(seq 1 40); do
@@ -132,7 +136,7 @@ if [ "$UP" = "1" ]; then ok "应用启动成功（端口 $PORT）"; else bad "�
 LINE=$(grep -o "Started DemoApplication in [0-9.]* seconds" /tmp/hv-app.log | head -1)
 [ -n "$LINE" ] && ok "启动耗时: ${LINE#Started DemoApplication in }" || bad "未读到启动日志"
 
-cleanup() { kill $APP_PID 2>/dev/null; wait $APP_PID 2>/dev/null; rm -f $CK /tmp/hv-*.json /tmp/hv-app.log /tmp/hv-mvn.log; }
+cleanup() { kill $APP_PID ${PID2:-} 2>/dev/null; wait $APP_PID ${PID2:-} 2>/dev/null; rm -f $CK /tmp/hv-ck2.txt /tmp/hv-*.json /tmp/hv-app.log /tmp/hv-app2.log /tmp/hv-mvn.log; }
 trap cleanup EXIT
 
 login() {  # login <user> <pass> -> 写 cookie, 返回 http code
@@ -205,6 +209,80 @@ if [ "$GRP_ON" = "1" ]; then
   has "worker 已启用"    "$H" '"enabled":true'
   nhas "health 不泄露密码" "$H" 'password'
   nhas "health 不泄露 AccessKey" "$H" 'accessKey'
+  # M2-AC7：主实例是"演示环境标准姿势"——显式开启演示数据源（见第 3 组启动参数）
+  has  "health 标注收件人来源" "$H" '"recipientSource":"demo_users"'
+  has  "health 显示演示数据源已显式开启" "$H" '"demoSourceAllowed":true'
+fi
+
+# ---------------------------------------------------------------
+grp "5b. 演示数据源保护（M2-AC7 fail-closed）"
+# ---------------------------------------------------------------
+# 关键：本组用一个**不设任何变量**的独立实例（端口 $PORT2）来验缺陷场景——
+# 运维把 jar 丢到生产、什么都不配。此时提交批次/估算/搜索都必须被拒绝，
+# 而不是把 demo_users 那 7 条演示用户当真实用户静默发出去（需求 R-09）。
+# 主实例保持显式开启，后续各组照旧可跑（含 -k 单组过滤）。
+if [ "$GRP_ON" = "1" ]; then
+  login admin 'Admin@12345' >/dev/null 2>&1
+  cat >/tmp/hv-demo-deny.json <<'JSON'
+{
+  "name":"M2AC7-默认拒绝探测","type":"营销转化","subject":"【verify】默认拒绝",
+  "sender":"Milly Studio <no-reply@example.com>",
+  "segments":["high"],"excludeRules":{"unsubscribed":true,"internal":true},
+  "scheduleType":"scheduled","scheduledAt":"2026-12-31T10:00:00",
+  "rate":10000,"priority":"normal","sliceSize":500,
+  "blocks":[{"type":"text","id":"t1","on":true,"order":2,"content":"hi ${nickname}"}]
+}
+JSON
+  # 独立实例：命令行与环境中都不带 mail.allow-demo-source
+  API2="http://127.0.0.1:$PORT2/api"
+  CK2=/tmp/hv-ck2.txt; rm -f $CK2
+  env -u MAIL_ALLOW_DEMO_SOURCE java -Xmx400m -jar "$JAR" --server.port=$PORT2 >/tmp/hv-app2.log 2>&1 &
+  PID2=$!
+  UP2=0
+  for i in $(seq 1 40); do
+    curl -s --max-time 1 "$API2/health" >/dev/null 2>&1 && { UP2=1; break; }
+    sleep 1
+  done
+  chk "未配置实例启动成功（端口 $PORT2）" "$UP2" "1"
+  has "未配置时 health 显示演示数据源关闭" "$(curl -s --max-time 5 "$API2/health")" '"demoSourceAllowed":false'
+
+  login2() { curl -s -o /dev/null -w '%{http_code}' -c $CK2 -b $CK2 \
+    -X POST "$API2/auth/login" -H 'Content-Type: application/json' \
+    -d '{"username":"admin","password":"Admin@12345"}'; }
+  chk "未配置实例 admin 可登录（鉴权不受影响）" "$(login2)" "200"
+
+  RD=$(curl -s -b $CK2 -w '\n%{http_code}' -X POST "$API2/campaigns" \
+        -H 'Content-Type: application/json' --data-binary @/tmp/hv-demo-deny.json)
+  RD_CODE=$(echo "$RD" | tail -1); RD_BODY=$(echo "$RD" | head -1)
+  chk "未设变量时提交批次被拒（422，不是静默受理）" "$RD_CODE" "422"
+  chk "拒绝码 = VALIDATION_FAILED" "$(echo "$RD_BODY" | J 'd["code"]')" "VALIDATION_FAILED"
+  has "拒绝信息含 M2-AC7" "$RD_BODY" 'M2-AC7'
+  has "拒绝信息指明配置项与开关方式" "$RD_BODY" 'MAIL_ALLOW_DEMO_SOURCE'
+  chk "被拒后未产生批次（库内 0 行）" \
+      "$(q "select count(*) from mail_batch where name='M2AC7-默认拒绝探测'")" "0"
+  chk "人数估算同样被拒（422，与提交同口径）" \
+      "$(curl -s -o /dev/null -w '%{http_code}' -b $CK2 -X POST "$API2/campaigns/estimate" \
+          -H 'Content-Type: application/json' -d '{"segments":["high"]}')" "422"
+  chk "单人搜索同样被拒（422，不再绕过保护）" \
+      "$(curl -s -o /dev/null -w '%{http_code}' -b $CK2 -G "$API2/users/search" --data-urlencode 'kw=sunny')" "422"
+  chk "单人挑选同样被拒（422）" \
+      "$(curl -s -o /dev/null -w '%{http_code}' -b $CK2 -G "$API2/users/pick" --data-urlencode 'kw=sunny')" "422"
+  chk "分类重算同样被拒（422）" \
+      "$(curl -s -o /dev/null -w '%{http_code}' -b $CK2 -X POST "$API2/segments/recompute")" "422"
+  kill $PID2 2>/dev/null; wait $PID2 2>/dev/null
+
+  # 对照：主实例显式 MAIL_ALLOW_DEMO_SOURCE=true，同一报文应被受理（演示环境不受影响）
+  RA=$(curl -s -b $CK -w '\n%{http_code}' -X POST "$API/campaigns" \
+        -H 'Content-Type: application/json' --data-binary @/tmp/hv-demo-deny.json)
+  RA_CODE=$(echo "$RA" | tail -1); RA_BODY=$(echo "$RA" | head -1)
+  chk "显式开启后同一报文被受理（200）" "$RA_CODE" "200"
+  has "受理返回批次号" "$RA_BODY" '"batchNo"'
+  DBN=$(echo "$RA_BODY" | J 'd["batchNo"]')
+  ge "库内确有该批次" "$(q "select count(*) from mail_batch where batch_no='$DBN'")" "1"
+  # 删掉探测批次，避免影响第 7b 组"批次列表 3 条（种子）"的断言
+  curl -s -b $CK -o /dev/null -X DELETE "$API/campaigns/$DBN"
+  chk "探测批次已清理" \
+      "$(q "select count(*) from mail_batch where name='M2AC7-默认拒绝探测'")" "0"
 fi
 
 # ---------------------------------------------------------------

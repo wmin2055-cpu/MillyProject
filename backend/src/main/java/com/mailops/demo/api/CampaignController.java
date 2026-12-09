@@ -38,11 +38,12 @@ public class CampaignController {
     private final RateGate rateGate;
     private final RecipientWriter recipientWriter;
     private final MailChannel mailChannel;
+    private final DemoUserRepository demoUsers;
 
     public CampaignController(JdbcTemplate jdbc, MailRenderer renderer,
                               CollectionService collectionService, BuildExecutor buildExecutor,
                               RateGate rateGate, RecipientWriter recipientWriter,
-                              MailChannel mailChannel) {
+                              MailChannel mailChannel, DemoUserRepository demoUsers) {
         this.jdbc = jdbc;
         this.renderer = renderer;
         this.collectionService = collectionService;
@@ -50,6 +51,7 @@ public class CampaignController {
         this.rateGate = rateGate;
         this.recipientWriter = recipientWriter;
         this.mailChannel = mailChannel;
+        this.demoUsers = demoUsers;
     }
 
     // ==================== 模板 ====================
@@ -304,6 +306,9 @@ public class CampaignController {
         if (!errors.isEmpty()) {
             throw ApiException.invalid(errors);
         }
+
+        // M2-AC7：数据源为演示表且未显式开启 → 422，且在渲染/落库之前就拒（不产生批次）
+        collectionService.assertNotDemoSource();
 
         // 渲染快照：发送时只读快照，不读模板最新版（M4-2 / M4-AC6）
         String blocksJson = toJson(body.get("blocks"));
@@ -599,21 +604,7 @@ public class CampaignController {
     @GetMapping("/users/pick")
     @RequirePermission({"segment:read", "campaign:send"})
     public List<Map<String, Object>> pickUsers(@RequestParam String kw) {
-        String base = "SELECT id, nick, email, credits, " +
-            "CASE WHEN credits>=500 THEN '高积分用户' WHEN credits>=100 THEN '中积分用户' " +
-            "WHEN credits>=1 THEN '低积分用户' ELSE '已注册未付费用户' END AS tier " +
-            "FROM demo_users WHERE ";
-        if (kw != null && kw.length() <= 2) {
-            return jdbc.queryForList(
-                base + "(nick ILIKE ?||'%' OR nick ILIKE '%'||?||'%' " +
-                "OR email ILIKE ?||'%' OR email ILIKE '%'||?||'%') " +
-                "AND is_internal = false ORDER BY credits DESC LIMIT 20",
-                kw, kw, kw, kw);
-        }
-        return jdbc.queryForList(
-            base + "(nick ILIKE '%'||?||'%' OR email ILIKE '%'||?||'%') " +
-            "AND is_internal = false ORDER BY similarity(nick,?) DESC, credits DESC LIMIT 20",
-            kw, kw, kw);
+        return demoUsers.pick(kw);
     }
 
     // ==================== 工具 ====================

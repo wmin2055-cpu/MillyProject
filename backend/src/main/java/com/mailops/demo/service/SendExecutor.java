@@ -33,13 +33,16 @@ public class SendExecutor {
     private final MailChannel channel;
     private final Personalizer personalizer;
     private final RecipientWriter writer;
+    private final DemoUserRepository demoUsers;
 
     public SendExecutor(JdbcTemplate jdbc, MailChannel channel,
-                        Personalizer personalizer, RecipientWriter writer) {
+                        Personalizer personalizer, RecipientWriter writer,
+                        DemoUserRepository demoUsers) {
         this.jdbc = jdbc;
         this.channel = channel;
         this.personalizer = personalizer;
         this.writer = writer;
+        this.demoUsers = demoUsers;
     }
 
     /** 批次发送上下文（一次领取内共享，避免逐封查库） */
@@ -74,8 +77,8 @@ public class SendExecutor {
         }
 
         try {
-            // 2. 逐封替换占位符（昵称从用户中心读，当前为 demo_users）
-            String nickname = lookupNickname(item.userId());
+            // 2. 逐封替换占位符（昵称从用户中心读，当前走 DemoUserRepository → demo_users）
+            String nickname = demoUsers.nickname(item.userId());
             String html = personalizer.render(ctx.renderedHtml(), item.userId(), ctx.batchId(),
                     nickname, item.email());
 
@@ -123,6 +126,13 @@ public class SendExecutor {
             log.warn("邮件内容不合规，拒绝投递 batch={} recipient={} reason={}",
                     ctx.batchNo(), item.id(), e.getMessage());
             return RecipientWriter.Outcome.FAILED;
+        } catch (ApiException e) {
+            // 数据源开关拒绝（M2-AC7）：重试也不会变好，直落 failed，留明确原因
+            writer.releaseSendOp(item.id());
+            writer.markFailed(item.id(), "RECIPIENT_SOURCE_DISABLED", e.getMessage());
+            log.error("收件人数据源不可用，停止投递该封 batch={} recipient={} reason={}",
+                    ctx.batchNo(), item.id(), e.getMessage());
+            return RecipientWriter.Outcome.FAILED;
         } catch (RuntimeException e) {
             // 未预期异常：释放占位，按可重试处理（宁可多试一次也不要误丢一封）
             writer.releaseSendOp(item.id());
@@ -130,16 +140,6 @@ public class SendExecutor {
                     item.id(), "INTERNAL_ERROR", String.valueOf(e.getMessage()), attempts, ctx.maxAttempts());
             log.error("投递异常 batch={} recipient={} attempts={}", ctx.batchNo(), item.id(), attempts, e);
             return o;
-        }
-    }
-
-    private String lookupNickname(long userId) {
-        try {
-            List<String> rows = jdbc.queryForList(
-                "SELECT nick FROM demo_users WHERE id = ?", String.class, userId);
-            return rows.isEmpty() ? null : rows.get(0);
-        } catch (Exception e) {
-            return null;
         }
     }
 

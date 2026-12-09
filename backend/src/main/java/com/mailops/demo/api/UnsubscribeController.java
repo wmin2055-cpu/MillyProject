@@ -19,6 +19,10 @@ import java.util.Map;
  *
  * 退订后写 demo_users.unsubscribed = true（真实项目写用户中心），
  * 之后所有批次默认排除该用户，且页面不提供绕过开关（M7-3）。
+ *
+ * 数据源访问统一走 {@link DemoUserRepository} 的退订方法：这些方法**不受**
+ * demo 数据源开关（M2-AC7）约束——退订是合规路径，开关关闭时也必须可退订，
+ * 否则用户点了旧邮件里的链接会看到报错页。
  */
 @RestController
 @RequestMapping("/api/unsubscribe")
@@ -26,10 +30,13 @@ public class UnsubscribeController {
 
     private final Personalizer personalizer;
     private final JdbcTemplate jdbc;
+    private final com.mailops.demo.service.DemoUserRepository demoUsers;
 
-    public UnsubscribeController(Personalizer personalizer, JdbcTemplate jdbc) {
+    public UnsubscribeController(Personalizer personalizer, JdbcTemplate jdbc,
+                                com.mailops.demo.service.DemoUserRepository demoUsers) {
         this.personalizer = personalizer;
         this.jdbc = jdbc;
+        this.demoUsers = demoUsers;
     }
 
     /** 退订确认页（HTML）。URL 形如 /api/unsubscribe?u=<userId>&b=<batchId>&token=<sign> */
@@ -40,11 +47,11 @@ public class UnsubscribeController {
         if (u == null || b == null || !personalizer.verifyToken(token, u, b)) {
             return html("链接无效", "该退订链接已失效或被篡改，请从最新一封邮件中点击退订。", null, null, null, null);
         }
-        String email = lookupEmail(u);
+        String email = demoUsers.emailForUnsubscribe(u);
         if (email == null) {
             return html("链接无效", "未找到对应用户。", null, null, null, null);
         }
-        boolean already = isUnsubscribed(u);
+        boolean already = demoUsers.isUnsubscribed(u);
         return html("确认退订",
                 already ? "该邮箱已完成退订，不会再收到营销邮件。" : "确认后，该邮箱将不再收到营销邮件。",
                 Mask.email(email), u, b, token);
@@ -64,12 +71,12 @@ public class UnsubscribeController {
             throw new com.mailops.demo.service.ApiException(400, "INVALID_TOKEN",
                     "链接无效：签名校验失败");
         }
-        String email = lookupEmail(userId);
+        String email = demoUsers.emailForUnsubscribe(userId);
         if (email == null) {
             throw new com.mailops.demo.service.ApiException(400, "INVALID_TOKEN", "链接无效：用户不存在");
         }
 
-        jdbc.update("UPDATE demo_users SET unsubscribed = TRUE WHERE id = ?", userId);
+        demoUsers.markUnsubscribed(userId);
 
         // 令牌留痕（mail_unsub_token 记录"哪封邮件带来的退订"）
         try {
@@ -86,18 +93,6 @@ public class UnsubscribeController {
         r.put("email", Mask.email(email));
         r.put("message", "退订成功，10 分钟内生效");
         return r;
-    }
-
-    private String lookupEmail(long userId) {
-        List<String> rows = jdbc.queryForList(
-            "SELECT email FROM demo_users WHERE id = ?", String.class, userId);
-        return rows.isEmpty() ? null : rows.get(0);
-    }
-
-    private boolean isUnsubscribed(long userId) {
-        Boolean v = jdbc.queryForObject(
-            "SELECT unsubscribed FROM demo_users WHERE id = ?", Boolean.class, userId);
-        return Boolean.TRUE.equals(v);
     }
 
     private String html(String title, String message, String maskedEmail, Long u, Long b, String token) {
