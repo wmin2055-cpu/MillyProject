@@ -70,7 +70,7 @@ export const api = {
 
   // 进度与明细（方案 9.3）
   campaignProgress: (batchNo, opts = {}) => http.get(`/campaigns/${batchNo}/progress`, { silent: true, ...opts }),
-  listRecipients: (batchNo, params) => http.get(`/campaigns/${batchNo}/recipients`, { params }),
+  listRecipients: (batchNo, params) => http.get(`/campaigns/${batchNo}/recipients`, { params, silent: true }),
 
   // 分类（P3）
   listSegments: () => http.get('/segments'),

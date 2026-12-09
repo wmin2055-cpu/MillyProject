@@ -56,9 +56,14 @@ export function recipientStatusLabel(s) {
   return RECIPIENT_STATUS[s] || s || '—'
 }
 
-/** 明细筛选下拉：成功 / 失败 / 进行中 / 未投 */
+/**
+ * 明细筛选下拉：全部 / 成功 / 失败 / 进行中 / 退信
+ *
+ * 「全部」用 'all' 而不是 ''：Element Plus 把空字符串当成"未选择"，会显示占位符
+ * 「请选择」，看起来像没选过筛选条件（界面设计 §5 要求默认显示「全部」）。
+ */
 export const RECIPIENT_FILTERS = [
-  { value: '', label: '全部' },
+  { value: 'all', label: '全部' },
   { value: 'sent', label: '成功' },
   { value: 'failed', label: '失败' },
   { value: 'pending', label: '进行中' },

@@ -156,7 +156,16 @@
           </el-select>
         </div>
 
+        <el-alert v-if="rcp.error" type="error" :closable="false" style="margin-bottom:10px">
+          <template #title>
+            {{ rcp.error }}
+            <el-button link type="primary" size="small" style="margin-left:8px"
+                       @click="loadRecipients">重试</el-button>
+          </template>
+        </el-alert>
+
         <el-table :data="rcp.rows" v-loading="rcp.loading" size="small"
+                  :empty-text="emptyText"
                   :header-cell-style="{background:'#f7f9fc'}" style="width:100%">
           <el-table-column prop="email" label="收件人" min-width="180" show-overflow-tooltip />
           <el-table-column label="状态" width="96">
@@ -264,7 +273,19 @@ const loadError = ref(null)
 const stats = ref({ total: 0, ok: 0, fail: 0, inflight: 0, delivered: 0, bounced: 0, complained: 0, unsubscribed: 0 })
 const buildStatus = ref('')
 
-const rcp = ref({ rows: [], total: 0, page: 1, size: 50, filter: '', loading: false })
+const rcp = ref({ rows: [], total: 0, page: 1, size: 50, filter: 'all', loading: false, error: '' })
+
+/**
+ * 明细空态文案：区分"这批本来就没有失败"、"分母还没构建完"、"拉取失败"三种情况。
+ * 拉取失败时绝不能显示"暂无失败记录"——那是在没有数据的情况下下结论。
+ */
+const emptyText = computed(() => {
+  if (rcp.value.error) return '明细加载失败，请点上方「重试」重新拉取'
+  if (buildStatus.value === 'building') return '收件人构建中，明细稍后出现'
+  if (rcp.value.filter === 'failed') return '本批次暂无失败记录'
+  if (rcp.value.filter === 'sent') return '本批次暂无提交成功的记录'
+  return '暂无收件人明细'
+})
 const errorBreakdown = ref([])
 
 const fmt = n => (n ?? 0).toLocaleString('zh-CN')
@@ -522,21 +543,25 @@ async function refresh() {
 /** 明细分页 50 条/页（S3）；errorBreakdown 只在第一页返回 */
 async function loadRecipients() {
   rcp.value.loading = true
+  rcp.value.error = ''
   try {
     const params = { page: rcp.value.page, size: rcp.value.size }
-    if (rcp.value.filter) params.status = rcp.value.filter
+    if (rcp.value.filter && rcp.value.filter !== 'all') params.status = rcp.value.filter
     const r = await api.listRecipients(route.params.batchNo, params)
     rcp.value.rows = r.rows || []
     rcp.value.total = r.total || 0
 
     if (r.errorBreakdown) {
       errorBreakdown.value = buildBreakdown(r.errorBreakdown)
-    } else if (rcp.value.filter === '') {
+    } else if (rcp.value.filter === 'all') {
       // 分页翻页时后端可能只在 page=1 返回分布；此处保留已有数据不覆盖
     }
   } catch (e) {
+    // 明细拉取失败不白屏、不清空页面：给出中文提示 + 重试入口
     rcp.value.rows = []
     rcp.value.total = 0
+    rcp.value.error = e?.response?.data?.message
+      || '收件人明细加载失败，请点「重试」；若持续失败请联系管理员并提供追踪号。'
   } finally {
     rcp.value.loading = false
   }
@@ -617,7 +642,7 @@ async function resend() {
 
 watch(() => campaign.value.batch_no, () => {
   errorBreakdown.value = []
-  rcp.value = { rows: [], total: 0, page: 1, size: 50, filter: '', loading: false }
+  rcp.value = { rows: [], total: 0, page: 1, size: 50, filter: 'all', loading: false, error: '' }
 })
 
 onMounted(loadPage)
