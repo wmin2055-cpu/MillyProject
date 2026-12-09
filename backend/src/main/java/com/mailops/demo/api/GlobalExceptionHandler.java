@@ -1,0 +1,83 @@
+package com.mailops.demo.api;
+
+import com.mailops.demo.auth.AuthException;
+import com.mailops.demo.mail.TemplatePlaceholderException;
+import com.mailops.demo.service.ApiException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 统一错误响应（架构方案 9）：{ code, message, traceId }。
+ *
+ * 401 未登录 / 403 越权（过滤器层处理）/ 409 状态冲突 / 422 参数校验 / 429 限流 / 500 内部错误。
+ * 500 不暴露堆栈，只写日志。
+ */
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    @ExceptionHandler(ApiException.class)
+    public ResponseEntity<Map<String, Object>> handleApi(ApiException e) {
+        Map<String, Object> body = base(e.code(), e.getMessage());
+        if (e.errors() != null && !e.errors().isEmpty()) {
+            body.put("errors", e.errors());
+        }
+        return ResponseEntity.status(e.status()).body(body);
+    }
+
+    @ExceptionHandler(AuthException.class)
+    public ResponseEntity<Map<String, Object>> handleAuth(AuthException e) {
+        return ResponseEntity.status(e.httpStatus()).body(base(e.code(), e.getMessage()));
+    }
+
+    @ExceptionHandler(TemplatePlaceholderException.class)
+    public ResponseEntity<Map<String, Object>> handlePlaceholder(TemplatePlaceholderException e) {
+        return ResponseEntity.status(422).body(base("VALIDATION_FAILED", e.getMessage()));
+    }
+
+    @ExceptionHandler({HttpMessageNotReadableException.class,
+                       MethodArgumentTypeMismatchException.class,
+                       MissingServletRequestParameterException.class})
+    public ResponseEntity<Map<String, Object>> handleBadRequest(Exception e) {
+        return ResponseEntity.status(422).body(base("VALIDATION_FAILED", "请求参数格式不正确"));
+    }
+
+    @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
+    public ResponseEntity<Map<String, Object>> handleNotFound(Exception e) {
+        return ResponseEntity.status(404).body(base("NOT_FOUND", "资源不存在"));
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<Map<String, Object>> handleOther(Exception e) {
+        log.error("未处理异常 traceId={}", MDC.get("traceId"), e);
+        return ResponseEntity.status(500).body(base("INTERNAL", "服务端异常，请联系管理员"));
+    }
+
+    private static Map<String, Object> base(String code, String message) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("code", code);
+        body.put("message", message);
+        String traceId = MDC.get("traceId");
+        if (traceId != null) body.put("traceId", traceId);
+        return body;
+    }
+
+    /** 供业务层构造 422 多错误列表 */
+    public static ApiException validation(List<String> errors) {
+        return new ApiException(422, "VALIDATION_FAILED",
+                errors.isEmpty() ? "参数校验失败" : errors.get(0), new ArrayList<>(errors));
+    }
+}
