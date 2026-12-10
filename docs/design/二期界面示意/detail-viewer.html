@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>界面示意 · 发送详情（只读角色 viewer）· Milly 运营后台</title>
+<link rel="stylesheet" href="assets/design.css">
+<style>
+  .demo-bar {
+    background: #16233a; color: #b9c6da; font-size: 12px;
+    padding: 7px 14px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+  }
+  .demo-bar b { color: #fff; font-weight: 600; }
+  .demo-bar .dot { color: #6b7a90; }
+  .demo-bar .warn { color: #f0b429; }
+
+  /* 降级说明浮层：灰底虚线卡片，标注「此处原本有 X，viewer 下不渲染」 */
+  .gone-note {
+    display: inline-flex; align-items: center; gap: 6px;
+    border: 1px dashed #c8d2e0; border-radius: 6px;
+    padding: 3px 9px; font-size: 11.5px; color: #8b9bb0; background: #fbfcfe;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+  }
+  .gone-note::before { content: '✕'; color: #b3241b; font-weight: 700; }
+  details.spec { margin-top: 14px; }
+  details.spec summary { cursor: pointer; font-size: 12.5px; color: var(--text-2); list-style: none; display: inline-flex; align-items: center; gap: 6px; }
+  details.spec summary::marker { content: ''; }
+  details.spec summary::before { content: '▸'; color: var(--text-3); }
+  details.spec[open] summary::before { content: '▾'; }
+  details.spec table { margin-top: 10px; border-collapse: collapse; font-size: 12px; color: var(--text-2); }
+  details.spec th, details.spec td { border: 1px solid var(--border-light); padding: 5px 10px; text-align: left; }
+  details.spec th { background: var(--table-head-bg); font-weight: 500; }
+  details.spec td code { font-family: ui-monospace, Menlo, monospace; }
+</style>
+</head>
+<body>
+
+<div class="demo-bar">
+  <span><b>只读角色（viewer）下的同一页面</b></span>
+  <span class="dot">·</span>
+  <span>对比 detail.html：写操作按钮全部不渲染</span>
+  <span class="dot">·</span>
+  <span class="warn">灰色虚线标签 = 此处原本有按钮，viewer 下 DOM 中不存在</span>
+  <span class="dot">·</span>
+  <span>设计文档 §2.3 §7.1</span>
+</div>
+
+<div class="app-shell">
+  <aside class="app-sidebar">
+    <div class="side-logo">
+      <div class="side-logo-badge">M</div>
+      <span>Milly 运营后台</span>
+    </div>
+    <div class="side-item active"><i data-icon="Message"></i> 推广邮件管理</div>
+    <div class="side-item"><i data-icon="User"></i> 用户分类管理</div>
+    <!-- 「＋新建群发任务」整项不渲染：viewer 无 campaign:send -->
+    <div style="flex:1"></div>
+    <div class="side-user">
+      <div class="side-user-line">
+        <i data-icon="UserFilled" style="font-size:15px"></i>
+        <span class="side-user-name">李只读</span>
+      </div>
+      <div class="side-user-meta">
+        <span class="role-tag">只读</span>
+        <button class="logout-btn">退出登录</button>
+      </div>
+    </div>
+  </aside>
+
+  <main class="app-main">
+
+    <div class="page-card op-bar">
+      <button class="back-link"><i data-icon="ArrowLeft"></i> 返回列表</button>
+      <span class="op-title">发送详情</span>
+      <span class="op-batch">B20261209-02</span>
+      <span class="status-tag s-模拟完成">模拟完成</span>
+      <span class="op-fail">失败 139</span>
+      <span class="mode-tag mode-sim">模拟发送</span>
+      <div class="op-spacer"></div>
+      <span class="gone-note">重试失败项 / 刷新：viewer 只保留刷新</span>
+      <button class="btn btn-sm"><i data-icon="Refresh"></i> 刷新</button>
+    </div>
+
+    <div class="sim-banner">
+      <div class="sim-banner-main">
+        <i class="sim-icon" data-icon="WarningFilled"></i>
+        <div>
+          <div class="sim-title">当前为模拟发送，未真实投递</div>
+          <div class="sim-desc">
+            后端未配置真实邮件服务商，本批邮件<b>没有真的发出</b>，下方数字只是模拟结果，
+            不能当作送达数据对外汇报。
+          </div>
+        </div>
+      </div>
+      <div class="sim-reason">原因：mail.provider=mock，未配置 SMTP / DirectMail 发信通道</div>
+    </div>
+
+    <div class="page-card" style="margin-bottom:14px">
+      <div class="sec-head">基础信息</div>
+      <div class="info-grid">
+        <div class="info-item"><span>邮件名称</span><b>回归礼包 · 高积分用户召回</b></div>
+        <div class="info-item"><span>批次号</span><b>B20261209-02</b></div>
+        <div class="info-item"><span>邮件类型</span><b><span class="type-tag t-营销转化">营销转化</span></b></div>
+        <div class="info-item"><span>邮件主题</span><b>你的 800 积分即将过期，回来领回归礼包</b></div>
+        <div class="info-item"><span>发件人</span><b>no-reply@milly.example.com</b></div>
+        <div class="info-item"><span>发送时间</span><b>2026-12-09 14:32</b></div>
+        <div class="info-item"><span>开始 / 结束</span><b>2026-12-09 14:32 → 2026-12-09 16:18</b></div>
+        <div class="info-item"><span>发送速率</span><b>1,000 封 / 小时</b></div>
+      </div>
+    </div>
+
+    <div class="page-card" style="margin-bottom:14px">
+      <div class="sec-head">
+        发送进度
+        <div style="flex:1"></div>
+        <span class="rate-note">提交成功率 = 服务商已接受数 / 提交总数；未接入送达回执前不使用「送达率」口径</span>
+      </div>
+      <div class="progress-seg" role="img" aria-label="成功 12,181，失败 139，共 12,320">
+        <span class="seg-ok" style="width:98.87%"></span>
+        <span class="seg-fail" style="width:1.13%"></span>
+      </div>
+      <div class="stat-row">
+        <div class="stat-card"><div class="stat-num">12,320</div><div class="stat-lbl">收件人总数</div></div>
+        <div class="stat-card"><div class="stat-num ok">12,181</div><div class="stat-lbl">提交成功</div></div>
+        <div class="stat-card"><div class="stat-num fail">139</div><div class="stat-lbl">失败</div></div>
+        <div class="stat-card"><div class="stat-num run">0</div><div class="stat-lbl">进行中</div></div>
+        <div class="stat-card"><div class="stat-num rate">98.87%</div><div class="stat-lbl">提交成功率</div></div>
+      </div>
+    </div>
+
+    <div class="page-card" style="margin-bottom:14px">
+      <div class="sec-head">失败原因分布 <span class="hint">共 139 条失败</span></div>
+      <div class="err-list">
+        <div class="err-item">
+          <div class="err-code">MAILBOX_FULL</div>
+          <div class="err-bar"><div class="err-bar-inner" style="width:100%"></div></div>
+          <div class="err-cnt">62 <span class="err-pct">（44.6%）</span></div>
+        </div>
+        <div class="err-item">
+          <div class="err-code">INVALID_ADDRESS</div>
+          <div class="err-bar"><div class="err-bar-inner" style="width:66%"></div></div>
+          <div class="err-cnt">41 <span class="err-pct">（29.5%）</span></div>
+        </div>
+        <div class="err-item">
+          <div class="err-code">PROVIDER_5XX</div>
+          <div class="err-bar"><div class="err-bar-inner" style="width:45%"></div></div>
+          <div class="err-cnt">28 <span class="err-pct">（20.1%）</span></div>
+        </div>
+        <div class="err-item">
+          <div class="err-code">RATE_LIMITED</div>
+          <div class="err-bar"><div class="err-bar-inner" style="width:13%"></div></div>
+          <div class="err-cnt">8 <span class="err-pct">（5.8%）</span></div>
+        </div>
+      </div>
+      <div class="err-tip">
+        <!-- 操作提示文案在 viewer 下要删掉「点右上重试」半句，只保留查看说明 -->
+        点下方「失败」筛选可逐条查看失败收件人与原始错误信息。当前账号为只读，如需重试请联系管理员。
+      </div>
+    </div>
+
+    <div class="detail-grid">
+      <div class="page-card">
+        <div class="sec-head">
+          收件人明细
+          <div style="flex:1"></div>
+          <select class="select" style="width:110px">
+            <option>全部</option><option>成功</option>
+            <option selected>失败</option>
+            <option>进行中</option><option>退信</option>
+          </select>
+        </div>
+
+        <table class="tbl">
+          <colgroup>
+            <col style="width:184px"><col style="width:88px"><col><col style="width:112px">
+          </colgroup>
+          <thead>
+            <tr><th>收件人</th><th>状态</th><th>失败原因</th><th>失败时间</th></tr>
+          </thead>
+          <tbody>
+            <tr class="row-failed">
+              <td class="cell-ellipsis">l***.zhang@example.com</td>
+              <td><span class="rcp-tag r-failed">失败</span><span class="attempt-note">4 次</span></td>
+              <td class="err-cell">
+                <span class="err-code-text">MAILBOX_FULL</span>
+                <span class="err-msg-text" title="收件人邮箱已满，服务商返回 552 mailbox full，已重试到上限">收件人邮箱已满，服务商返回 552 mailbox full，已重试到上限</span>
+              </td>
+              <td class="num" style="color:var(--text-3);font-size:11.5px">12-09 16:02</td>
+            </tr>
+            <tr class="row-failed">
+              <td class="cell-ellipsis">w***1990@example.com</td>
+              <td><span class="rcp-tag r-failed">失败</span><span class="attempt-note">1 次</span></td>
+              <td class="err-cell">
+                <span class="err-code-text">INVALID_ADDRESS</span>
+                <span class="err-msg-text" title="地址格式非法（域名不存在），不可重试，直接置失败">地址格式非法（域名不存在），不可重试，直接置失败</span>
+              </td>
+              <td class="num" style="color:var(--text-3);font-size:11.5px">12-09 14:51</td>
+            </tr>
+            <tr class="row-failed">
+              <td class="cell-ellipsis">q***2024@example.com</td>
+              <td><span class="rcp-tag r-failed">失败</span><span class="attempt-note">4 次</span></td>
+              <td class="err-cell">
+                <span class="err-code-text">MAILBOX_FULL</span>
+                <span class="err-msg-text" title="收件人邮箱已满，服务商返回 552 mailbox full，已重试到上限">收件人邮箱已满，服务商返回 552 mailbox full，已重试到上限</span>
+              </td>
+              <td class="num" style="color:var(--text-3);font-size:11.5px">12-09 15:58</td>
+            </tr>
+            <tr class="row-failed">
+              <td class="cell-ellipsis">s***_sun@example.cn</td>
+              <td><span class="rcp-tag r-failed">失败</span><span class="attempt-note">1 次</span></td>
+              <td class="err-cell">
+                <span class="err-code-text">INVALID_ADDRESS</span>
+                <span class="err-msg-text" title="地址格式非法（域名不存在），不可重试，直接置失败">地址格式非法（域名不存在），不可重试，直接置失败</span>
+              </td>
+              <td class="num" style="color:var(--text-3);font-size:11.5px">12-09 14:47</td>
+            </tr>
+            <tr class="row-failed">
+              <td class="cell-ellipsis">y***1993@example.net</td>
+              <td><span class="rcp-tag r-dead">失败</span><span class="attempt-note">4 次</span></td>
+              <td class="err-cell">
+                <span class="err-code-text">PROVIDER_5XX</span>
+                <span class="err-msg-text" title="服务商 500，重试间隔 1/5/15 分钟已用尽，转死信">服务商 500，重试间隔 1/5/15 分钟已用尽，转死信</span>
+              </td>
+              <td class="num" style="color:var(--text-3);font-size:11.5px">12-09 15:39</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="pager">
+          <span class="pager-total">共 139 条</span>
+          <div style="display:flex;align-items:center;gap:6px;font-size:12.5px">
+            <span style="color:var(--text-disabled)">上一页</span>
+            <span style="background:var(--primary-strong);color:#fff;border-radius:4px;padding:2px 9px">1</span>
+            <span style="color:var(--text-1);padding:2px 9px">2</span>
+            <span style="color:var(--text-2);padding:2px 9px">下一页</span>
+          </div>
+        </div>
+
+        <div class="mask-note">
+          <i data-icon="InfoFilled"></i>
+          邮箱按脱敏方式展示（如 a***@example.com），完整地址不落到浏览器。
+        </div>
+      </div>
+
+      <div>
+        <div class="page-card" style="margin-bottom:14px">
+          <div class="sec-head"><i data-icon="User"></i> 群发配置</div>
+          <div class="recv-list">
+            <div class="recv-row"><span>目标分类</span><b>高积分用户 / 即将过期积分</b></div>
+            <div class="recv-row"><span>单独添加</span><b>2 人</b></div>
+            <div class="recv-row"><span>排除规则</span><b>排除 已退订、内部账号</b></div>
+            <div class="recv-row"><span>优先级</span><b>普通</b></div>
+            <div class="recv-row"><span>发送方式</span><b>立即发送</b></div>
+          </div>
+          <div style="margin-top:16px">
+            <span class="gone-note">「基于此配置再次群发」按钮不渲染（需 campaign:send）</span>
+          </div>
+        </div>
+
+        <div class="page-card">
+          <div class="sec-head"><i data-icon="Message"></i> 邮件内容</div>
+          <div class="email-frame">
+            <div class="preview-subject">Subject：你的 800 积分即将过期，回来领回归礼包</div>
+            <div class="mail-body">
+              <div class="m-title">你的 800 积分，还有 6 天过期</div>
+              <p>好久不见。你的账户里还有 <b style="color:#e9b3ff">800 积分</b> 未使用，12 月 15 日后将清零。</p>
+              <p style="margin-top:12px">我们准备了一份回归礼包，登录即可领取：</p>
+              <p style="margin-top:8px">· 满 199 减 40 元优惠券 ×2</p>
+              <p style="margin-top:4px">· 生日月双倍积分（限本月使用）</p>
+              <p style="margin-top:4px">· 会员专享新品优先购</p>
+              <a class="m-btn" href="#" onclick="return false">立即领取回归礼包</a>
+              <p style="margin-top:16px">礼包有效期 7 天，逾期自动失效。如有疑问，可直接回复本邮件。</p>
+              <div class="m-foot">
+                © 2026 MillyProject 保留所有权利<br>
+                本邮件为营销推广邮件，你收到它是因为你曾注册 MillyProject 账号。<br>
+                隐私政策 · 退订营销邮件（链接带签名，点击进入退订页）
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <details class="spec">
+      <summary>viewer 在本页的降级清单（点击展开）</summary>
+      <table>
+        <tr><th>元素</th><th>所需权限</th><th>viewer 下</th><th>手法</th></tr>
+        <tr><td>暂停 / 恢复</td><td><code>campaign:send</code></td><td>不存在</td><td>不渲染</td></tr>
+        <tr><td>取消批次</td><td><code>campaign:send</code></td><td>不存在</td><td>不渲染</td></tr>
+        <tr><td>重试失败项</td><td><code>batch:retry</code></td><td>不存在</td><td>不渲染</td></tr>
+        <tr><td>基于此配置再次群发</td><td><code>campaign:send</code></td><td>不存在</td><td>不渲染</td></tr>
+        <tr><td>刷新</td><td>—</td><td>保留</td><td>查看类操作不受限</td></tr>
+        <tr><td>明细筛选/分页</td><td><code>campaign:read</code></td><td>保留</td><td>—</td></tr>
+        <tr><td>失败分布底部提示</td><td>—</td><td>改写文案</td><td>去掉「点右上重试」半句</td></tr>
+      </table>
+    </details>
+
+  </main>
+</div>
+
+<script src="assets/icons.js"></script>
+</body>
+</html>

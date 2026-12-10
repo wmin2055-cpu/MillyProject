@@ -1,0 +1,18 @@
+提交 HTTP 200  批次 B20261209-01  rate=600（期望 6 秒/封）  total=0
+
+每次 ok_cnt 变化的时刻（el=提交后秒数，Δms=next_at-now）：
+  t=  0.2s  ok=0/6  pending=6  Δnext_at=-166 ms  sending/done
+  t=  7.2s  ok=2/6  pending=4  Δnext_at=5925 ms  sending/done
+  t= 13.1s  ok=3/6  pending=3  Δnext_at=6024 ms  sending/done
+  t= 19.3s  ok=4/6  pending=2  Δnext_at=5888 ms  sending/done
+  t= 25.2s  ok=5/6  pending=1  Δnext_at=5961 ms  sending/done
+  t= 31.1s  ok=6/6  pending=0  Δnext_at=6041 ms  sending/done
+
+观测 214 个样本 / 45s；终态 ok=6/6 sent/done  pending=0
+「待发行且 next_at<=now()」持续段：[(0.2, 1.1)]
+其中 ≥7 秒的段：[]
+
+判定：
+  B 未见 ≥7s 的到点不放行；next_at 曲线符合预约式 pacing，
+    断言失败只可能来自采样时点落在『刚放行、next_at 未回推』的窗口 → 脚本竞态
+VERDICT=SCRIPT_RACE

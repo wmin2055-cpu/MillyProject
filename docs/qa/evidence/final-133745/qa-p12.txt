@@ -1,0 +1,13 @@
+置退订用户 id=1 sunny_xx@example.com
+  segments=(空) excludeUnsub=True: B20261209-01 build=failed 该用户命中=0 总明细=0
+  segments=(空) excludeUnsub=False: B20261209-02 build=building 该用户命中=0 总明细=0
+  segments=['high'] excludeUnsub=True: B20261209-03 build=done 该用户命中=0 总明细=1
+  segments=['high'] excludeUnsub=False: B20261209-04 build=done 该用户命中=1 总明细=2
+  segments=['high', 'mid'] excludeUnsub=True: B20261209-05 build=done 该用户命中=0 总明细=2
+  segments=['high', 'mid'] excludeUnsub=False: B20261209-06 build=done 该用户命中=1 总明细=3
+
+==========================================================================
+判定：P1-2【未修复】—— 2/6 组合下退订用户进了明细：
+  segments=['high'] excludeUnsub=False → 命中 1 行
+  segments=['high', 'mid'] excludeUnsub=False → 命中 1 行
+VERDICT=P1-2-STILL-PRESENT

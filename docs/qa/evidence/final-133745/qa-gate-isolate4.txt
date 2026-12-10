@@ -1,0 +1,38 @@
+========================================================================
+实验 A：隔离环境（同时仅 1 个批次）复刻 verify.sh 第 9 组断言
+========================================================================
+  [注意] 另有 1 个批次卡在 building（P1-1 构建竞态），不计入队列忙碌
+[A0] B20261209-10  断言值=1 → PASS   Δnext_at=2071ms  ok=2/6 pending=4 sending/done
+  [注意] 另有 1 个批次卡在 building（P1-1 构建竞态），不计入队列忙碌
+[A1] B20261209-11  断言值=1 → PASS   Δnext_at=1927ms  ok=2/6 pending=4 sending/done
+  [注意] 另有 1 个批次卡在 building（P1-1 构建竞态），不计入队列忙碌
+[A2] B20261209-12  断言值=1 → PASS   Δnext_at=2765ms  ok=2/6 pending=4 sending/done
+  [注意] 另有 1 个批次卡在 building（P1-1 构建竞态），不计入队列忙碌
+[A3] B20261209-13  断言值=1 → PASS   Δnext_at=2540ms  ok=2/6 pending=4 sending/done
+  [注意] 另有 1 个批次卡在 building（P1-1 构建竞态），不计入队列忙碌
+[A4] B20261209-14  断言值=1 → PASS   Δnext_at=2301ms  ok=2/6 pending=4 sending/done
+  [注意] 另有 1 个批次卡在 building（P1-1 构建竞态），不计入队列忙碌
+[A5] B20261209-15  断言值=1 → PASS   Δnext_at=2171ms  ok=2/6 pending=4 sending/done
+
+实验 A 结果：6 通过 / 0 失败 / 6 轮
+解读：隔离环境下仍失败 → 断言依赖采样时点（R 成立）
+
+========================================================================
+实验 B：连提 3 个 rate=600 批次（各 6 人），观测后提交批次的首发延迟
+========================================================================
+  [注意] 另有 1 个批次卡在 building（P1-1 构建竞态），不计入队列忙碌
+  提交 B20261209-16  HTTP 200
+  提交 B20261209-17  HTTP 200
+  提交 B20261209-18  HTTP 200
+
+  各批次时间线：
+Traceback (most recent call last):
+  File "/opt/data/mailops/scripts/e2e/isolate_rate_gate_assert.py", line 235, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "/opt/data/mailops/scripts/e2e/isolate_rate_gate_assert.py", line 216, in main
+    b = experiment_b()
+  File "/opt/data/mailops/scripts/e2e/isolate_rate_gate_assert.py", line 201, in experiment_b
+    delay = (firstsent - t_sub).total_seconds() if firstsent else None
+             ~~~~~~~~~~^~~~~~~
+TypeError: unsupported operand type(s) for -: 'datetime.datetime' and 'float'

@@ -1,0 +1,476 @@
+/* ============================================================================
+   二期界面示意 · 设计值样式表
+   ----------------------------------------------------------------------------
+   本文件是「设计值」，与 frontend/src/styles/global.css 同源，
+   差异仅为本文档第 2.5 节的可访问性修正（辅助文字加深、主按钮底色加深）。
+   前端落地时：
+     - 结构与尺寸类（.app-shell / .page-card / .stat-card / .sec-head ...）直接搬进 global.css
+     - 颜色变量按 :root 里的值替换现有 --mailops-* 与写死的 #8b9bb0 / #2f7cf6(按钮)
+   注意：本文件只服务于示意页，不进构建，不参与打包。
+============================================================================ */
+
+:root {
+  /* ---- 布局（与 global.css 完全一致，不改） ---- */
+  --mailops-sidebar-bg: #16233a;
+  --mailops-sidebar-text: #b9c6da;
+  --mailops-page-bg: #f3f6fa;
+  --mailops-card: #ffffff;
+  --mailops-border: #e6ebf2;
+  --mailops-email-bg: #170a1e;
+  --mailops-email-card: #251130;
+
+  /* ---- 品牌色（新增分层：图形用 primary，按钮用 primary-strong） ---- */
+  --primary: #2f7cf6;          /* 进度条填充 / 选中边框 / 图标：3.94:1，图形只需 3:1 */
+  --primary-strong: #2470e8;   /* 主按钮底色：白字 4.61:1，达标 */
+  --link: #1f66d6;             /* 正文内文字链接：5.34:1 */
+  --primary-light: #e8f1fe;    /* 浅蓝底（状态标签/选中底） */
+  --primary-lighter: #f2f7ff;  /* 更浅的选中卡底 */
+
+  /* ---- 文字（四档，全部达标） ---- */
+  --text-1: #1f2d3d;           /* 正文 13.99:1 */
+  --text-2: #5f6d82;           /* 页底上的次要文字 4.85:1 */
+  --text-3: #66748a;           /* 白卡上的辅助文字 4.74:1（替代 #8b9bb0 / 2.83:1） */
+  --text-disabled: #a8b3c2;    /* 禁用态 2.12:1（WCAG 对 inactive 组件豁免） */
+
+  /* ---- 语义色：底色沿用一期，文字加深 ---- */
+  --ok-bg: #e8f7ee;      --ok-fg: #1a7040;      /* 5.52:1 */
+  --run-bg: #e8f1fe;     --run-fg: #1f5fbf;     /* 5.35:1 */
+  --wait-bg: #fef3e0;    --wait-fg: #8a5300;    /* 5.76:1 */
+  --fail-bg: #fdeceb;    --fail-fg: #b3241b;    /* 5.77:1 */
+  --idle-bg: #eef1f5;    --idle-fg: #55626f;    /* 5.51:1 */
+  --pink-bg: #fdebf4;    --pink-fg: #a5179f;    /* 5.70:1 */
+
+  /* ---- 表格 / 分割 ---- */
+  --table-head-bg: #f7f9fc;
+  --border-light: #eef1f6;
+  --row-line: #f3f6fa;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, sans-serif;
+  font-size: 14px;
+  color: var(--text-1);
+  background: var(--mailops-page-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ============================ 应用外壳 ============================ */
+
+.app-shell { display: flex; height: 100vh; }
+
+.app-sidebar {
+  width: 216px;
+  background: var(--mailops-sidebar-bg);
+  color: var(--mailops-sidebar-text);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 0;
+}
+.app-main { flex: 1; overflow-y: auto; padding: 20px 24px; background: var(--mailops-page-bg); }
+
+.side-logo {
+  display: flex; align-items: center; gap: 10px; padding: 0 18px 16px;
+  color: #fff; font-size: 15px; font-weight: 700;
+  border-bottom: 1px solid rgba(255, 255, 255, .08);
+}
+.side-logo-badge {
+  width: 30px; height: 30px; border-radius: 8px;
+  background: linear-gradient(135deg, #5b8def, #8b5cf6);
+  display: flex; align-items: center; justify-content: center; font-size: 14px;
+  color: #fff; flex-shrink: 0;
+}
+.side-item {
+  display: flex; align-items: center; gap: 10px; padding: 11px 18px;
+  cursor: pointer; font-size: 13.5px; transition: background .15s;
+  border-left: 3px solid transparent;
+}
+.side-item:hover { background: rgba(255, 255, 255, .06); color: #fff; }
+.side-item.active { background: var(--primary); color: #fff; }
+.side-item i { font-size: 16px; display: inline-flex; }
+
+.side-user {
+  margin: 8px 14px 0; padding: 12px 6px 4px;
+  border-top: 1px solid rgba(255, 255, 255, .08);
+}
+.side-user-line { display: flex; align-items: center; gap: 8px; color: #fff; font-size: 13px; }
+.side-user-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-user-meta { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding-left: 22px; }
+.role-tag {
+  font-size: 11.5px; padding: 1px 8px; border-radius: 10px;
+  background: rgba(255, 255, 255, .12); color: #dbe6f5;
+}
+.logout-btn { color: #9fb0c9; font-size: 12px; cursor: pointer; background: none; border: none; font-family: inherit; }
+.logout-btn:hover { color: #fff; }
+
+/* ============================ 卡片与标题 ============================ */
+
+.page-card {
+  background: var(--mailops-card);
+  border-radius: 10px;
+  border: 1px solid var(--mailops-border);
+  padding: 18px 20px;
+  box-shadow: 0 2px 10px rgba(20, 40, 80, .06);
+}
+.page-title { font-size: 18px; font-weight: 600; margin-bottom: 16px; }
+
+/* 卡片内小节标题：14.5px/600，下距 15px */
+.sec-head {
+  font-size: 14.5px; font-weight: 600; margin-bottom: 15px;
+  display: flex; align-items: center; gap: 8px;
+}
+.sec-head i { font-size: 15px; color: var(--text-3); }
+.hint { font-size: 12px; color: var(--text-3); font-weight: 400; }
+
+/* ============================ 状态 / 类型标签 ============================ */
+
+.type-tag, .status-tag {
+  display: inline-block;
+  padding: 2px 10px; border-radius: 20px;
+  font-size: 12px; font-weight: 500; white-space: nowrap;
+}
+.t-回流促活 { background: var(--run-bg); color: var(--run-fg); }
+.t-营销转化 { background: var(--pink-bg); color: var(--pink-fg); }
+.t-活动通知 { background: var(--wait-bg); color: var(--wait-fg); }
+.t-系统通知 { background: var(--idle-bg); color: var(--idle-fg); }
+
+.s-已发送    { background: var(--ok-bg);   color: var(--ok-fg); }
+.s-发送中    { background: var(--run-bg);  color: var(--run-fg); }
+.s-定时待发送 { background: var(--wait-bg); color: var(--wait-fg); }
+.s-发送失败  { background: var(--fail-bg); color: var(--fail-fg); }
+.s-已取消    { background: var(--idle-bg); color: var(--idle-fg); }
+.s-草稿      { background: var(--idle-bg); color: var(--idle-fg); }
+.s-模拟完成  { background: var(--wait-bg); color: var(--wait-fg); }
+.s-模拟失败  { background: var(--fail-bg); color: var(--fail-fg); }
+
+/* 小徽标：模拟 / 已暂停 / 模式 */
+.sim-tag, .paused-tag, .mode-tag {
+  display: inline-block;
+  font-size: 11.5px; padding: 1px 8px; border-radius: 10px; white-space: nowrap;
+}
+.sim-tag, .paused-tag { background: var(--wait-bg); color: var(--wait-fg); }
+.mode-real { background: var(--ok-bg); color: var(--ok-fg); }
+.mode-sim  { background: var(--fail-bg); color: var(--fail-fg); }
+
+/* 状态与模式同行，禁止纵向堆叠撑高行 */
+.status-cell { display: inline-flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+
+/* ============================ 详情页操作条 ============================ */
+
+.op-bar {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.op-bar .back-link {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 13px; color: var(--link); cursor: pointer; background: none; border: none; font-family: inherit;
+}
+.op-bar .back-link i { font-size: 14px; }
+.op-bar .op-title { font-size: 17px; font-weight: 600; color: var(--text-1); }
+.op-bar .op-batch { font-size: 12.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.op-bar .op-fail { font-size: 12px; color: var(--fail-fg); font-weight: 700; }
+.op-bar .op-spacer { flex: 1; }
+
+/* ============================ 按钮（设计值） ============================ */
+
+.btn {
+  height: 32px; padding: 0 15px; border-radius: 4px;
+  font-size: 13px; font-family: inherit; cursor: pointer;
+  border: 1px solid var(--mailops-border); background: #fff; color: var(--text-1);
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  transition: all .12s;
+}
+.btn:hover { border-color: #c1d8fc; color: var(--primary-strong); }
+.btn i { font-size: 14px; }
+.btn-sm { height: 28px; padding: 0 11px; font-size: 12.5px; }
+.btn-lg { height: 40px; padding: 0 20px; font-size: 14px; }
+.btn-primary { background: var(--primary-strong); border-color: var(--primary-strong); color: #fff; }
+.btn-primary:hover { background: #2663c5; border-color: #2663c5; color: #fff; }
+.btn-warning { background: #fef4e6; border-color: #fde9ce; color: #8a5300; }
+.btn-warning:hover { background: #fde9ce; border-color: #f6d29b; color: #8a5300; }
+.btn-full { width: 100%; }
+.btn-link {
+  border: none; background: none; padding: 0; height: auto;
+  font-size: 12.5px; color: var(--link); cursor: pointer; font-family: inherit;
+}
+.btn-link:hover { color: #1c60cc; text-decoration: underline; }
+.btn-link.danger { color: var(--fail-fg); }
+
+/* ============================ 输入框（设计值） ============================ */
+
+.field { margin-bottom: 18px; }
+.field-label { font-size: 13px; color: var(--text-2); margin-bottom: 6px; display: block; }
+.input {
+  width: 100%; height: 32px; padding: 0 11px; border-radius: 4px;
+  border: 1px solid var(--mailops-border); background: #fff;
+  font-size: 13px; font-family: inherit; color: var(--text-1); outline: none;
+}
+.input::placeholder { color: var(--text-3); }
+.input:focus { border-color: var(--primary); }
+.input-lg { height: 40px; font-size: 14px; padding: 0 13px; }
+.input-icon { position: relative; }
+.input-icon i { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); font-size: 16px; color: var(--text-3); }
+/* 内联 svg 默认没有尺寸，会让图标塌成 0×0；这里统一用 1em 撑开，颜色继承 <i> 的 color */
+.input-icon i > svg, i[data-icon] > svg { width: 1em; height: 1em; display: block; }
+.input-icon .input { padding-left: 34px; }
+/* 密码框右侧「显示密码」图标（对应 el-input show-password 的 眼睛按钮） */
+.input-icon .pwd-eye {
+  left: auto; right: 11px; color: var(--text-3); cursor: pointer;
+}
+.input-icon:has(.pwd-eye) .input { padding-right: 34px; }
+.select {
+  height: 32px; padding: 0 11px; border-radius: 4px; border: 1px solid var(--mailops-border);
+  background: #fff; font-size: 13px; font-family: inherit; color: var(--text-1); outline: none;
+}
+.checkbox { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-2); cursor: pointer; }
+.checkbox input { width: 14px; height: 14px; accent-color: var(--primary); }
+
+/* ============================ 统计卡 ============================ */
+
+.stat-row {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+  gap: 14px; margin-bottom: 4px;
+}
+.stat-card {
+  background: #fff; border: 1px solid var(--mailops-border); border-radius: 10px;
+  padding: 16px 18px; box-shadow: 0 2px 10px rgba(20, 40, 80, .05);
+}
+.stat-num { font-size: 24px; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.stat-lbl { font-size: 12.5px; color: var(--text-3); margin-top: 4px; }
+.stat-num.ok { color: var(--ok-fg); }
+.stat-num.fail { color: var(--fail-fg); }
+.stat-num.zero { color: var(--text-3); }
+.stat-num.run { color: var(--run-fg); }
+.stat-num.rate { color: var(--wait-fg); }
+
+/* ============================ 进度条（14px） ============================ */
+
+.progress-track {
+  height: 14px; border-radius: 100px; background: var(--idle-bg); overflow: hidden;
+  margin-bottom: 16px; position: relative;
+}
+.progress-fill {
+  height: 100%; border-radius: 100px; background: var(--primary);
+  transition: width .1s linear;
+}
+/* 旧版单段进度条，保留给「构建中」等无 total 的占位场景；有 total 的批次用下面的 .progress-seg。
+   注意 .success/.exception 这两个值（#34a853/#f04438）对轨道 #eef1f5 只有 2.70/3.32，
+   绿色不达图形 3:1，只能用于装饰性占位，不要用于真实进度。 */
+
+/*
+  分段进度条（规格见设计文档 4.3）：
+  成功段绿、失败段红、未完成段留轨道色。用于 total 已知的批次，
+  避免「100% 绿条」把 partial 批次读成全部成功。
+  条色对轨道 #eef1f5 的对比度：#1a7040=5.40 / #b3241b=5.82（图形需 ≥3:1）。
+  两段之间留 2px 白缝，因为深绿与深红相邻对比只有 1.08:1，靠形状而非颜色区分。
+*/
+.progress-seg {
+  display: flex; height: 14px; border-radius: 100px; overflow: hidden;
+  background: var(--idle-bg); margin-bottom: 16px; gap: 2px;
+}
+.progress-seg > span { height: 100%; display: block; }
+.progress-seg > .seg-ok   { background: #1a7040; }
+.progress-seg > .seg-fail { background: #b3241b; }
+.progress-seg > .seg-rest { background: var(--idle-bg); }
+
+/* live 提示 */
+.live-hint {
+  font-size: 12px; color: var(--ok-fg); font-weight: 400;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.live-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: #34a853;
+  display: inline-block; animation: pulse 1.6s infinite;
+}
+@keyframes pulse { 0%, 100% { opacity: 1 } 50% { opacity: .25 } }
+
+.rate-note {
+  font-size: 12.5px; color: #5a6b80; font-weight: 400;
+  background: #f4f7fb; border-radius: 6px; padding: 3px 10px;
+}
+
+/* ============================ 失败原因分布 ============================ */
+
+.err-list { display: flex; flex-direction: column; gap: 10px; }
+.err-item { display: grid; grid-template-columns: 190px 1fr 150px; align-items: center; gap: 12px; }
+/* 错误码是短枚举值，必须整词不折。注意不能写 break-all：它允许任意字符处断行，
+   MAILBOX_FULL 会变成 "MAIL/BOX_FULL"（这正是 4.5 明令禁止的形态）。
+   列宽不足时用 ellipsis 收尾 + tooltip，而不是断词。 */
+.err-code {
+  font-size: 12.5px; font-weight: 600; color: var(--fail-fg);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.err-bar { height: 9px; background: #f4f6fa; border-radius: 5px; overflow: hidden; }
+.err-bar-inner { height: 100%; background: linear-gradient(90deg, #f87a70, #b3241b); border-radius: 5px; }
+.err-cnt { font-size: 12.5px; color: var(--text-1); text-align: right; font-variant-numeric: tabular-nums; }
+.err-pct { color: var(--text-3); }
+.err-tip { margin-top: 14px; font-size: 12.5px; color: var(--text-2); line-height: 1.8; }
+
+/* ============================ 基础信息栅格 ============================ */
+
+.info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px 26px; }
+.info-item { display: flex; font-size: 13px; }
+.info-item span { width: 90px; color: var(--text-3); flex-shrink: 0; }
+.info-item b { color: var(--text-1); font-weight: 500; word-break: break-all; }
+
+/* ============================ 模拟发送横幅（详情页 · 红） ============================ */
+
+.sim-banner {
+  background: var(--fail-bg);
+  border: 1px solid #f7c9c6;
+  border-left: 4px solid #f04438;
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-bottom: 14px;
+}
+.sim-banner-main { display: flex; gap: 12px; align-items: flex-start; }
+.sim-icon { color: #f04438; font-size: 20px; margin-top: 1px; flex-shrink: 0; }
+.sim-title { font-size: 14.5px; font-weight: 700; color: #c0281d; }
+.sim-desc { font-size: 13px; color: #8a3a34; line-height: 1.75; margin-top: 4px; }
+.sim-reason { font-size: 12.5px; color: #8a3a34; margin-top: 8px; padding-left: 32px; }
+
+/* ============================ 明细表 ============================ */
+
+.tbl {
+  width: 100%; border-collapse: collapse; font-size: 13px;
+  table-layout: fixed;
+}
+.tbl thead th {
+  background: var(--table-head-bg);
+  font-size: 12.5px; font-weight: 500; color: var(--text-2);
+  text-align: left; padding: 9px 12px; height: 36px;
+  border-bottom: 1px solid var(--mailops-border);
+  white-space: nowrap;
+}
+.tbl tbody td {
+  padding: 10px 12px; height: 40px; vertical-align: middle;
+  border-bottom: 1px solid var(--row-line);
+  color: var(--text-1);
+}
+.tbl tbody tr:last-child td { border-bottom: none; }
+.tbl .cell-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tbl .num { font-variant-numeric: tabular-nums; }
+.tbl .empty-dash { color: var(--text-disabled); }
+
+/* 明细状态标签（11.5px 小一号） */
+.rcp-tag {
+  display: inline-block; font-size: 11.5px; padding: 1px 8px;
+  border-radius: 10px; background: var(--idle-bg); color: var(--idle-fg); white-space: nowrap;
+}
+.r-sent { background: var(--ok-bg); color: var(--ok-fg); }
+.r-failed, .r-dead { background: var(--fail-bg); color: var(--fail-fg); }
+.r-sending, .r-pending { background: var(--run-bg); color: var(--run-fg); }
+.r-bounced { background: var(--wait-bg); color: var(--wait-fg); }
+.r-complained { background: var(--fail-bg); color: var(--fail-fg); }
+.attempt-note { font-size: 11.5px; color: var(--text-3); margin-left: 5px; }
+
+.err-cell { line-height: 1.5; }
+.err-code-text { font-weight: 600; color: var(--fail-fg); font-size: 12px; display: block; }
+/* 描述固定单行省略，完整内容交给 tooltip。
+   理由：描述允许折 2 行会让失败行在 57–75px 之间跳动，一列里行高不一致就没法扫视。
+   统一成「错误码 1 行 + 描述 1 行」后失败行恒为 56px。 */
+.err-msg-text {
+  display: block;                      /* 必须 block：inline 元素上 overflow/text-overflow 不生效，省略号出不来，文字会溢出到相邻列 */
+  color: var(--text-3); font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 失败行固定高 56px（= 12*1.5*2 + 上下 padding 10*2），与表头 36px 形成稳定节奏 */
+.tbl tbody tr.row-failed td { height: 56px; }
+
+/* 表格空态 */
+.tbl-empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  height: 160px; gap: 8px; text-align: center;
+}
+.tbl-empty .empty-title { font-size: 13px; color: var(--text-2); }
+.tbl-empty .empty-sub { font-size: 12px; color: var(--text-3); }
+
+.pager { display: flex; justify-content: space-between; align-items: center; margin-top: 14px; }
+.pager-total { font-size: 13px; color: var(--text-2); }
+.mask-note {
+  display: flex; align-items: center; gap: 6px; margin-top: 12px;
+  font-size: 12px; color: var(--text-3);
+}
+.mask-note i { font-size: 13px; }
+
+/* ============================ 失败态卡片 ============================ */
+
+.load-fail { text-align: center; padding: 56px 24px; }
+.fail-icon { font-size: 40px; color: #f79009; }
+.fail-title { font-size: 17px; font-weight: 700; color: var(--text-1); margin-top: 14px; }
+.fail-desc { font-size: 13.5px; color: var(--text-3); line-height: 1.8; margin-top: 8px; }
+.fail-trace { font-size: 12px; color: #a2b0c2; margin-top: 8px; }
+.fail-actions { margin-top: 20px; display: flex; gap: 10px; justify-content: center; }
+
+/* ============================ 双列区 ============================ */
+
+.detail-grid { display: grid; grid-template-columns: minmax(480px, 1fr) 420px; gap: 14px; align-items: start; }
+
+.recv-list { font-size: 13px; }
+.recv-row { display: flex; padding: 7px 0; border-bottom: 1px solid var(--row-line); }
+.recv-row span { width: 90px; color: var(--text-3); flex-shrink: 0; }
+.recv-row b { color: var(--text-1); font-weight: 500; word-break: break-all; }
+
+.email-frame {
+  background: var(--mailops-email-bg); border-radius: 10px;
+  padding: 18px; overflow: hidden; border: 1px solid #3a1c47;
+}
+.preview-subject {
+  color: #c9b5d6; font-size: 13px; padding: 4px 14px 10px;
+  border-bottom: 1px solid #3a1c47; margin-bottom: 14px; font-weight: 500;
+}
+.mail-body {
+  height: 520px; background: var(--mailops-email-bg); color: #e8dcee;
+  font-size: 13.5px; line-height: 1.9; padding: 6px 16px; overflow: auto;
+}
+.mail-body .m-title { font-size: 17px; font-weight: 700; color: #fff; margin-bottom: 12px; }
+.mail-body .m-btn {
+  display: inline-block; margin: 18px 0; padding: 11px 26px; border-radius: 22px;
+  background: linear-gradient(135deg, #5b8def, #8b5cf6); color: #fff; font-weight: 600; font-size: 13.5px;
+}
+.mail-body .m-foot {
+  margin-top: 24px; padding-top: 14px; border-top: 1px solid #3a1c47;
+  font-size: 11.5px; color: #8b7a99; line-height: 1.8;
+}
+
+/* ============================================================================
+   响应式（与 global.css 一致，另加 1320px 明细表单列断点）
+============================================================================ */
+
+@media (max-width: 1320px) {
+  .detail-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 1200px) {
+  .stat-row { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 900px) {
+  .app-shell { flex-direction: column; height: auto; min-height: 100vh; }
+  .app-sidebar {
+    width: 100%; flex-direction: row; align-items: center;
+    padding: 8px 10px; overflow-x: auto; gap: 4px; height: 65px;
+  }
+  .side-logo { border-bottom: none; padding: 0 8px 0 2px; flex-shrink: 0; }
+  .side-logo span { display: none; }
+  .side-item { padding: 8px 10px; border-left: none; border-radius: 8px; white-space: nowrap; font-size: 13px; flex-shrink: 0; }
+  .side-item.active { border-left: none; }
+  .side-user { margin: 0 0 0 auto; padding: 0; border-top: none; display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .side-user-line { gap: 5px; }
+  .side-user-name { max-width: 76px; }
+  .side-user-meta { margin-top: 0; padding-left: 0; }
+  .app-main { padding: 12px; }
+  .page-card { padding: 14px; }
+  .op-bar { row-gap: 8px; }
+  .err-item { grid-template-columns: 130px 1fr 110px; gap: 8px; }
+  .info-grid { grid-template-columns: 1fr; gap: 10px; }
+  .pager { flex-direction: column; gap: 10px; align-items: stretch; }
+}
+
+/* ≤760px（非二期目标视口，仅保证不崩）：
+   4 列固定宽 184+88+232+112=616 在 600px 下超出容器 546px，给卡片加横向滚动，4 列一个不少。
+   实测 600px：card 546 可滚到 623，390px：384 → 623。
+   不采用「隐藏失败时间列」：table-layout:fixed 下隐藏 th/td 但 colgroup 仍是 4 列，实测会让失败原因列宽塌成 0。 */
+@media (max-width: 760px) {
+  .detail-grid > .page-card { overflow-x: auto; }
+}

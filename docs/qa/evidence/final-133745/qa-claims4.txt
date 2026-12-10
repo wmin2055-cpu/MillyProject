@@ -1,0 +1,28 @@
+目标 http://127.0.0.1:8099   DSN postgresql://mailops@127.0.0.1:5432/mailops_qa
+  admin 登录 200
+
+── V1 退订用户绕过（P1-2）────────────────────────────────────────
+  置 unsubscribed=true 的用户: id=1 sunny_xx@example.com
+  excludeRules.unsubscribed=True: 批次 B20261209-01 build=failed 明细 0 行 (无)
+  excludeRules.unsubscribed=False: 批次 B20261209-02 build=building 明细 0 行 (无)
+
+── V2 并发 20 提交批次号冲突（P2-1）─────────────────────────────────
+  HTTP 码分布: {'200': 6, '500': 14}
+  拿到批次号 6 个，唯一 6 个
+  错误码: {'INTERNAL'}
+
+── V3 超长字段（P2-2）───────────────────────────────────────────
+  campaign subject 300 字（列 255）: HTTP 500  {'code': 'INTERNAL', 'message': '服务端异常，请联系管理员', 'traceId': 'ac2cbd8eb457'}
+  template subject 300 字（列 255）: HTTP 500  {'code': 'INTERNAL', 'message': '服务端异常，请联系管理员', 'traceId': '6d454dcfd828'}
+  template name 200 字（列 128）: HTTP 500  {'code': 'INTERNAL', 'message': '服务端异常，请联系管理员', 'traceId': '980287dd43c6'}
+
+── V4 详情接口明文邮箱（P3-1）────────────────────────────────────
+  选入收件人: [{'id': 1, 'email': 'sunny_xx@example.com'}, {'id': 2, 'email': 'mia_lab@example.com'}]
+  GET /api/campaigns/B20261209-09 → HTTP 200
+  picked_users 原文: [{"id": 1, "email": "sunny_xx@example.com"}, {"id": 2, "email": "mia_lab@example.com"}]
+  响应中出现完整邮箱: ['sunny_xx@example.com', 'mia_lab@example.com']
+
+── V5 失败批次 last_error 可读性（P3-3）────────────────────────────
+  最近失败的批次样本: ('B20261209-01', 'failed', '所选分类下没有可投递用户')
+
+复核脚本执行完成。

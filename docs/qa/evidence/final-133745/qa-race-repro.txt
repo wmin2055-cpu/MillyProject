@@ -1,0 +1,21 @@
+目标 http://127.0.0.1:8099，连续提交 12 次立即发送批次，卡死判定超时 30s
+
+  #0  B20261209-01  build_status=done
+  #1  B20261209-02  build_status=building  ← 永久卡死（30s 无变化）
+  #2  B20261209-03  build_status=done
+  #3  B20261209-04  build_status=done
+  #4  B20261209-05  build_status=done
+  #5  B20261209-06  build_status=done
+  #6  B20261209-07  build_status=done
+  #7  B20261209-08  build_status=done
+  #8  B20261209-09  build_status=done
+  #9  B20261209-10  build_status=done
+  #10 B20261209-11  build_status=done
+  #11 B20261209-12  build_status=done
+
+====================================================================
+done=11  failed=0  stuck=1  提交被拒=0
+卡死率 = 1/12 = 8%
+卡死批次号：
+  B20261209-02   → 打开 http://127.0.0.1:8099/#/detail/B20261209-02 可看到「收件人构建中（已完成 0 条）」且不会自愈
+====================================================================

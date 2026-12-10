@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>二期界面示意 · 索引 · Milly 运营后台</title>
+<link rel="stylesheet" href="assets/design.css">
+<style>
+  body { padding: 36px 48px; }
+  .idx-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 26px; flex-wrap: wrap; }
+  .idx-head h1 { font-size: 22px; font-weight: 700; color: var(--text-1); }
+  .idx-head span { font-size: 13px; color: var(--text-2); }
+
+  .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; margin-bottom: 34px; align-items: stretch; }
+  .demo-card {
+    background: #fff; border: 1px solid var(--mailops-border); border-radius: 10px;
+    padding: 18px 20px; box-shadow: 0 2px 10px rgba(20,40,80,.06);
+    text-decoration: none; color: inherit; transition: border-color .15s, box-shadow .15s;
+    display: flex; flex-direction: column; height: 100%;
+  }
+  .demo-card:hover { border-color: #2f7cf6; box-shadow: 0 4px 16px rgba(32,84,200,.12); }
+  .demo-card .dc-title { font-size: 15px; font-weight: 600; color: var(--text-1); display: flex; align-items: center; gap: 8px; }
+  .demo-card .dc-warn {
+    margin-top: 8px; padding: 8px 10px; border-radius: 6px;
+    background: var(--wait-bg); border: 1px solid #f6d29b;
+    font-size: 11.5px; color: var(--wait-fg); line-height: 1.7;
+  }
+  .dc-warn code { font-family: ui-monospace, Menlo, monospace; font-size: 11px; background: #fff; padding: 0 3px; border-radius: 3px; }
+  .dc-desc { font-size: 12.5px; color: var(--text-2); line-height: 1.7; margin-top: 7px; }
+  .demo-card .dc-file { font-size: 11.5px; color: var(--text-3); font-family: ui-monospace, Menlo, monospace; margin-top: 10px; }
+  .demo-card .dc-open {
+    display: inline-flex; align-items: center; gap: 5px; margin-top: 6px;
+    font-size: 12.5px; color: var(--link); font-weight: 500;
+  }
+  /* 底栏吸底：卡片等高（grid stretch）时，文件行+入口链接固定贴底，避免各卡内容长短导致链接位置参差 */
+  .demo-card .dc-foot { margin-top: auto; padding-top: 12px; }
+  .demo-card .dc-open::after { content: '→'; }
+  .demo-card .badge {
+    display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 10px;
+    background: var(--run-bg); color: var(--run-fg); font-weight: 500;
+  }
+
+  .section-title { font-size: 14.5px; font-weight: 600; color: var(--text-1); margin: 26px 0 12px; padding-left: 10px; border-left: 3px solid var(--primary); }
+
+  /* token 表 */
+  .token-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+  .token-item {
+    display: flex; align-items: center; gap: 12px;
+    border: 1px solid var(--mailops-border); border-radius: 8px;
+    padding: 9px 12px; background: #fff; font-size: 12px;
+  }
+  .swatch { width: 34px; height: 34px; border-radius: 6px; border: 1px solid var(--mailops-border); flex-shrink: 0; }
+  .token-meta { min-width: 0; }
+  .token-meta .tk-name { font-family: ui-monospace, Menlo, monospace; color: var(--text-1); font-weight: 600; font-size: 12px; }
+  .token-meta .tk-use { color: var(--text-3); font-size: 11.5px; margin-top: 2px; line-height: 1.5; }
+  .contrast { font-size: 11px; color: var(--text-2); font-family: ui-monospace, monospace; margin-left: auto; white-space: nowrap; flex-shrink: 0; }
+
+  .note-box {
+    background: var(--wait-bg); border: 1px solid #f6d29b; border-radius: 8px;
+    padding: 12px 16px; font-size: 12.5px; color: var(--wait-fg); line-height: 1.8; margin-bottom: 8px;
+  }
+  .note-box b { font-weight: 700; }
+</style>
+</head>
+<body>
+
+<div class="idx-head">
+  <h1>二期界面示意</h1>
+  <span>静态 HTML 示意图 · 设计值已全部标注 · 配套文档：docs/design/二期界面设计.md</span>
+</div>
+
+<div class="card-grid">
+  <a class="demo-card" href="login.html">
+    <div class="dc-title">登录页 <span class="badge">含错误态 + 记住我</span></div>
+    <div class="dc-desc">账号/密码 + 回车提交；错误提示位于密码框与登录按钮之间；记住我（7 天）与忘记密码同行；底部锁定说明。</div>
+    <div class="dc-warn">⚠ 本页展示的是<strong>方案 A</strong>（勾选框形态）。后端 <code>POST /api/auth/login</code> 目前<strong>不接受</strong> <code>rememberMe</code>，落地时按文档 3.5／10-1 走<strong>方案 B：不渲染勾选框</strong>，该行只留右侧「忘记密码？」。不要用前端 localStorage 假续期。</div>
+    <div class="dc-foot">
+      <div class="dc-file">login.html</div>
+      <div class="dc-open">打开示意</div>
+    </div>
+  </a>
+
+  <a class="demo-card" href="detail.html">
+    <div class="dc-title">发送详情（模拟发送 + 失败明细）</div>
+    <div class="dc-desc">操作条 → 红色模拟横幅 → 基础信息 → 进度条 + 5 张统计卡 → 失败原因分布 → 4 列失败明细（1366 无横向滚动）→ 群发配置 + 邮件内容。</div>
+    <div class="dc-foot">
+      <div class="dc-file">detail.html</div>
+      <div class="dc-open">打开示意</div>
+    </div>
+  </a>
+
+  <a class="demo-card" href="detail-viewer.html">
+    <div class="dc-title">发送详情（只读角色 viewer）</div>
+    <div class="dc-desc">同一页面在只读角色下的形态：暂停/恢复/取消/重试/再次群发全部不渲染，刷新保留；灰色虚线标签标注「此处原有什么、为何消失」。</div>
+    <div class="dc-foot">
+      <div class="dc-file">detail-viewer.html</div>
+      <div class="dc-open">打开示意</div>
+    </div>
+  </a>
+</div>
+
+<div class="section-title">设计 token 速查（与二期界面设计.md 第 1 节一致）</div>
+
+<div class="note-box">
+  <b>可访问性修正（2.5 节）</b>：本表色板相比现有代码只改 6 类<b>文字色</b>（加深），
+  底色与布局不动。<code>#8b9bb0</code>（2.83:1）→ <code>#66748a</code>（4.74:1）；
+  主按钮底色 <code>#2f7cf6</code> → <code>#2470e8</code>（白字 4.61:1）；
+  8 组状态标签文字按右侧对比度列替换。图形（选中边框、图标）继续用 <code>#2f7cf6</code>（3:1 即够）；
+  但<b>进度条填充不用主蓝</b>：成功段 <code>#1a7040</code>、失败段 <code>#b3241b</code>（见设计文档 4.3 分段条）。
+</div>
+
+<div class="token-grid" id="tokens"></div>
+
+<div class="section-title">字号与间距</div>
+<div class="token-grid">
+  <div class="token-item"><div class="swatch" style="background:#1f2d3d"></div><div class="token-meta"><div class="tk-name">--text-1 · 正文</div><div class="tk-use">13.5–14px 正文 / 表格 / 表单值</div></div><div class="contrast">13.99:1</div></div>
+  <div class="token-item"><div class="swatch" style="background:#5f6d82"></div><div class="token-meta"><div class="tk-name">--text-2 · 次要</div><div class="tk-use">页底上的说明 / 分页统计 / 表单标签</div></div><div class="contrast">4.85:1</div></div>
+  <div class="token-item"><div class="swatch" style="background:#66748a"></div><div class="token-meta"><div class="tk-name">--text-3 · 辅助</div><div class="tk-use">白卡上辅助文字 / 标签 / 时间 / 表头（原 #8b9bb0）</div></div><div class="contrast">4.74:1</div></div>
+  <div class="token-item"><div class="swatch" style="background:#2470e8"></div><div class="token-meta"><div class="tk-name">--primary-strong</div><div class="tk-use">主按钮底色（原 #2f7cf6）</div></div><div class="contrast">白字 4.61:1</div></div>
+  <div class="token-item"><div class="swatch" style="background:#1f66d6"></div><div class="token-meta"><div class="tk-name">--link</div><div class="tk-use">正文内文字链接 / 返回链接</div></div><div class="contrast">5.34:1</div></div>
+</div>
+
+<script>
+  var tokens = [
+    { n: '页面标题', v: '#1f2d3d', u: '17px / 600（详情页操作条标题）', c: '—' },
+    { n: '卡片标题', v: '#1f2d3d', u: '14.5px / 600（sec-head）', c: '—' },
+    { n: '数字主体', v: '#1f2d3d', u: '24px / 700（统计卡）', c: '—' },
+    { n: '标签/辅助', v: '#66748a', u: '12–12.5px / 400', c: '4.74:1' },
+    { n: '主蓝', v: '#2f7cf6', u: '选中边框 / 图标', c: '3.47:1 on 轨道' },
+    { n: '进度成功段', v: '#1a7040', u: '进度条成功段填充', c: '5.40:1 on 轨道' },
+    { n: '进度失败段', v: '#b3241b', u: '进度条失败段填充', c: '5.82:1 on 轨道' },
+    { n: '成功/已发送', v: '#1a7040', u: 'on #e8f7ee（文字色加深）', c: '5.52:1' },
+    { n: '发送中', v: '#1f5fbf', u: 'on #e8f1fe', c: '5.35:1' },
+    { n: '定时待发送', v: '#8a5300', u: 'on #fef3e0', c: '5.76:1' },
+    { n: '失败', v: '#b3241b', u: 'on #fdeceb', c: '5.77:1' },
+    { n: '取消/草稿', v: '#55626f', u: 'on #eef1f5', c: '5.51:1' },
+    { n: '营销转化', v: '#a5179f', u: 'on #fdebf4', c: '5.70:1' },
+    { n: '模拟完成', v: '#8a5300', u: 'on #fef3e0', c: '5.76:1' },
+    { n: '侧栏文字', v: '#b9c6da', u: 'on #16233a', c: '9.10:1' },
+    { n: '边框', v: '#e6ebf2', u: '卡片 / 表格边框', c: '—' },
+    { n: '表头底', v: '#f7f9fc', u: '表格表头背景', c: '—' },
+    { n: '页底', v: '#f3f6fa', u: '内容区背景', c: '—' }
+  ];
+  var box = document.getElementById('tokens');
+  tokens.forEach(function (t) {
+    var el = document.createElement('div');
+    el.className = 'token-item';
+    el.innerHTML = '<div class="swatch" style="background:' + t.v + '"></div>' +
+      '<div class="token-meta"><div class="tk-name">' + t.n + ' · ' + t.v + '</div><div class="tk-use">' + t.u + '</div></div>' +
+      '<div class="contrast">' + t.c + '</div>';
+    box.appendChild(el);
+  });
+</script>
+</body>
+</html>

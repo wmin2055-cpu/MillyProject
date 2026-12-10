@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>界面示意 · 登录页 · Milly 运营后台</title>
+<link rel="stylesheet" href="assets/design.css">
+<style>
+  /* ---------- 登录页专属（见设计文档 3.2） ---------- */
+  .login-wrap {
+    min-height: 100vh;
+    display: flex; align-items: center; justify-content: center;
+    background: linear-gradient(135deg, #16233a 0%, #1f3355 55%, #22304a 100%);
+    padding: 24px;
+  }
+  .login-card {
+    width: 380px;
+    max-width: calc(100vw - 48px);
+    background: #fff;
+    border-radius: 14px;
+    padding: 30px 30px 22px;
+    box-shadow: 0 18px 50px rgba(6, 16, 34, .35);
+  }
+  .login-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
+  .brand-badge {
+    width: 42px; height: 42px; border-radius: 11px; flex-shrink: 0;
+    background: linear-gradient(135deg, #5b8def, #8b5cf6); color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 19px; font-weight: 700;
+  }
+  .brand-title { font-size: 16.5px; font-weight: 700; color: #16233a; }
+  .brand-sub { font-size: 12.5px; color: var(--text-3); margin-top: 2px; }
+
+  .field { margin-bottom: 18px; }
+  .field-label { font-size: 13px; color: var(--text-2); margin-bottom: 6px; display: block; }
+
+  /* 记住我 / 忘记密码 同一行，高 32px */
+  .login-row {
+    display: flex; align-items: center; justify-content: space-between;
+    height: 32px; margin-top: 4px; margin-bottom: 16px;
+  }
+  .login-row .checkbox { font-size: 13px; color: var(--text-2); }
+  .forgot { font-size: 13px; color: var(--link); text-decoration: none; }
+  .forgot:hover { text-decoration: underline; }
+
+  /* 错误块：密码框与按钮之间（见设计文档 3.3） */
+  .login-err {
+    display: flex; align-items: flex-start; gap: 7px;
+    background: var(--fail-bg);
+    border: 1px solid #f7c9c6;
+    border-radius: 6px;
+    padding: 8px 12px;
+    margin-bottom: 12px;
+    font-size: 13px; color: var(--fail-fg); line-height: 1.6;
+  }
+  .login-err i { font-size: 14px; margin-top: 2px; flex-shrink: 0; }
+
+  .login-foot {
+    margin-top: 16px; font-size: 12px; color: var(--text-3); line-height: 1.7;
+    border-top: 1px solid var(--border-light); padding-top: 12px;
+  }
+
+  /* 示意用：标注气泡 */
+  .anno-layer { position: fixed; inset: 0; pointer-events: none; z-index: 9; }
+  .anno { position: absolute; font-size: 11.5px; color: #9fd0ff; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .anno::before { content: ''; position: absolute; background: rgba(159,208,255,.55); }
+  .anno-line-h::before { height: 1px; width: 40px; right: 100%; top: 8px; margin-right: 8px; }
+  .anno-line-v::before { width: 1px; height: 24px; left: 8px; bottom: 100%; margin-bottom: 6px; }
+</style>
+</head>
+<body>
+
+<div class="login-wrap">
+  <div class="login-card" id="loginCard">
+    <div class="login-brand">
+      <div class="brand-badge">M</div>
+      <div>
+        <div class="brand-title">Milly 运营后台</div>
+        <div class="brand-sub">推广邮件管理模块</div>
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="field-label" for="u">账号</label>
+      <div class="input-icon">
+        <i data-icon="User"></i>
+        <input class="input input-lg" id="u" type="text" placeholder="请输入账号" autocomplete="username" value="operator">
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="field-label" for="p">密码</label>
+      <div class="input-icon">
+        <i data-icon="Lock"></i>
+        <input class="input input-lg" id="p" type="password" placeholder="请输入密码" autocomplete="current-password" value="Operator@12345">
+        <!-- 与真实系统一致：el-input show-password 的眼睛图标。示意页静态，不做点击切换 -->
+        <i class="pwd-eye" data-icon="View" title="显示密码（示意，不响应点击）"></i>
+      </div>
+    </div>
+
+    <!-- 记住我：方案 A（后端支持 rememberMe）下的形态；方案 B 时整行只留右侧「忘记密码？」
+         详见设计文档 3.5 -->
+    <div class="login-row">
+      <label class="checkbox"><input type="checkbox" checked> 记住我（7 天内免登录）</label>
+      <a class="forgot" href="#" onclick="return false">忘记密码？</a>
+    </div>
+
+    <!-- 错误块：位于密码框（含记住我行）与登录按钮之间 -->
+    <div class="login-err" role="alert">
+      <i data-icon="WarningFilled"></i>
+      <span>账号或密码错误</span>
+    </div>
+
+    <button class="btn btn-primary btn-lg btn-full" style="margin-top:6px">登录</button>
+
+    <div class="login-foot">
+      账号由管理员分配；忘记密码请联系管理员重置，连续 5 次输错将锁定 10 分钟。
+    </div>
+  </div>
+</div>
+
+<!-- 设计标注层（打印/评审时看尺寸用，截图时隐藏） -->
+<div class="anno-layer" id="annoLayer">
+  <div class="anno" style="left:calc(50% - 190px - 46px - 130px); top:calc(50% - 250px);">380px 卡宽 / radius 14</div>
+  <div class="anno" style="left:calc(50% + 190px + 14px); top:calc(50% - 250px);">padding 30/30/22</div>
+</div>
+
+<div style="position:fixed; left:12px; bottom:12px; font-size:11.5px; color:#7a8ba3; font-family:ui-monospace,monospace; line-height:1.7">
+  登录页示意 · 设计文档 §3 ｜ 错误块位置：密码框与登录按钮之间 ｜ 按 A 键切换标注
+</div>
+
+<script src="assets/icons.js"></script>
+<script>
+  // 按 A 显示/隐藏标注层，方便评审时看规格、截图时干净
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'a' || e.key === 'A') {
+      var l = document.getElementById('annoLayer');
+      l.style.display = l.style.display === 'none' ? '' : 'none';
+    }
+  });
+</script>
+</body>
+</html>

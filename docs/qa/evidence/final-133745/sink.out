@@ -1,0 +1,6 @@
+smtp sink listening on 127.0.0.1:2525
+RCPT nobody@example.com -> 550 invalid
+RCPT once@example.com -> 451 temp-once (first)
+RCPT nobody@example.com -> 550 invalid
+RCPT once@example.com -> 250
+DATA once@example.com 1926 bytes

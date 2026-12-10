@@ -1,0 +1,42 @@
+复刻 verify.sh 第 9 组时序，10 轮：提交 → sleep 4 → 读 ok → sleep 6 → 采样断言
+
+[0] B20261209-02  断言值=1 → PASS   Δnext_at=2211ms  ok=2/6 pending=4 sending/done
+[1] B20261209-03  断言值=0 → FAIL   Δnext_at=-10148ms  ok=0/0 pending=6 sending/building
+[2] B20261209-04  断言值=0 → FAIL   Δnext_at=-10161ms  ok=0/6 pending=6 sending/done
+[3] B20261209-05  断言值=0 → FAIL   Δnext_at=-10146ms  ok=0/6 pending=6 sending/done
+[4] B20261209-06  断言值=0 → FAIL   Δnext_at=-10142ms  ok=0/6 pending=6 sending/done
+[5] B20261209-07  断言值=0 → FAIL   Δnext_at=-10158ms  ok=0/6 pending=6 sending/done
+[6] B20261209-08  断言值=0 → FAIL   Δnext_at=-10141ms  ok=0/6 pending=6 sending/done
+[7] B20261209-09  断言值=0 → FAIL   Δnext_at=-10141ms  ok=0/6 pending=6 sending/done
+[8] B20261209-10  断言值=0 → FAIL   Δnext_at=-10149ms  ok=0/6 pending=6 sending/done
+[9] B20261209-11  断言值=0 → FAIL   Δnext_at=-10145ms  ok=0/0 pending=6 sending/building
+
+等待剩余批次跑完（确认 pacing 推进正常）…
+
+========================================================================
+断言结果（全部轮次）：1 通过 / 9 失败 / 10 轮
+断言结果（仅 total>0 的批次）：1 通过 / 7 失败 / 8 轮
+  B20261209-02  断言=1  Δ=2211ms  ok=2/6  pending=4  done
+  B20261209-03  断言=0  Δ=-10148ms  ok=0/0  pending=6  building
+  B20261209-04  断言=0  Δ=-10161ms  ok=0/6  pending=6  done
+  B20261209-05  断言=0  Δ=-10146ms  ok=0/6  pending=6  done
+  B20261209-06  断言=0  Δ=-10142ms  ok=0/6  pending=6  done
+  B20261209-07  断言=0  Δ=-10158ms  ok=0/6  pending=6  done
+  B20261209-08  断言=0  Δ=-10141ms  ok=0/6  pending=6  done
+  B20261209-09  断言=0  Δ=-10141ms  ok=0/6  pending=6  done
+  B20261209-10  断言=0  Δ=-10149ms  ok=0/6  pending=6  done
+  B20261209-11  断言=0  Δ=-10145ms  ok=0/0  pending=6  building
+
+各批次终态与 pacing 校验：
+  B20261209-02  sent/done  ok=6/6  pending=0  已正常终结
+  B20261209-03  sending/building  ok=0/0  pending=6  未终结
+  B20261209-04  sent/done  ok=6/6  pending=0  已正常终结
+  B20261209-05  sent/done  ok=6/6  pending=0  已正常终结
+  B20261209-06  sent/done  ok=6/6  pending=0  已正常终结
+  B20261209-07  sent/done  ok=6/6  pending=0  已正常终结
+  B20261209-08  sending/done  ok=2/6  pending=4  未终结
+  B20261209-09  sending/done  ok=0/6  pending=6  未终结
+  B20261209-10  sending/done  ok=0/6  pending=6  未终结
+  B20261209-11  sending/building  ok=0/0  pending=6  未终结
+
+pacing 与终结：存在未终结批次，需复查
