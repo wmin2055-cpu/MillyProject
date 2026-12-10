@@ -55,12 +55,13 @@
       <div class="exclude-box">
         <div class="ex-title">排除规则</div>
         <div class="ex-list">
-          <el-checkbox v-model="exclude.unsubscribed">排除已退订营销邮件的用户</el-checkbox>
+          <!-- F-4：已退订 / 内部账号是合规硬性规则，后端强制排除，界面上不允许取消勾选 -->
+          <el-checkbox :model-value="true" disabled>排除已退订营销邮件的用户<span class="ex-lock">（强制）</span></el-checkbox>
           <el-checkbox v-model="exclude.recent7d">排除近 7 天已收到营销邮件的用户</el-checkbox>
-          <el-checkbox v-model="exclude.internal">排除内部测试账号</el-checkbox>
+          <el-checkbox :model-value="true" disabled>排除内部测试账号<span class="ex-lock">（强制）</span></el-checkbox>
         </div>
         <div class="ex-note">
-          「已退订」与「内部账号」是硬性规则：即使取消勾选，退订用户与内部账号也不会被投递。
+          「已退订」与「内部账号」是硬性规则：由后端强制排除，界面上不可取消，也不受任何提交参数影响。
         </div>
       </div>
     </div>
@@ -112,11 +113,17 @@
                           value-format="YYYY-MM-DDTHH:mm:ss+08:00" style="width:260px" />
           <span class="field-note" v-if="!setting.scheduledAt">未选择时间将无法提交</span>
         </el-form-item>
+        <!-- F-3：定时能力已由后端调度器落地（B-5），这里如实说明「到点会发生什么」，不承诺做不到的事 -->
+        <el-form-item v-if="setting.scheduleType === 'scheduled'" label=" ">
+          <span class="field-note sched-note">
+            到点后自动开始发送，收件人名单在到点时构建；开始前可在详情页「取消批次」。
+            定时时间必须晚于当前时间（否则后端拒绝）。
+          </span>
+        </el-form-item>
         <el-form-item label="发送速率">
           <el-select v-model="setting.rate" style="width:220px">
             <el-option v-for="r in RATES" :key="r" :value="r" :label="r + ' 封 / 小时'" />
           </el-select>
-          <span class="field-note">发送中修改速率约 60 秒内生效，不需要重新提交批次</span>
         </el-form-item>
         <el-form-item label="邮件优先级">
           <el-select v-model="setting.priority" style="width:220px">
@@ -183,13 +190,15 @@
 <script setup>
 import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
 import { useAuthStore } from '../stores/auth'
 
 const router = useRouter()
 const auth = useAuthStore()
 const RATES = [1000, 3000, 5000, 10000]
+/** 后端提交阈值（CampaignController：>50000 人必须带 confirmed=true，否则 422） */
+const LARGE_BATCH_THRESHOLD = 50000
 
 const editorCfg = ref({})
 const segments = ref([])
@@ -203,6 +212,10 @@ const submitting = ref(false)
 const simulated = ref(false)
 const driftWarn = ref('')
 
+/**
+ * 排除规则：已退订 / 内部账号是合规硬性规则，恒为 true（后端也强制排除），
+ * 界面上渲染为不可取消的勾选框，提交时仍显式带上，口径与后端一致。
+ */
 const exclude = reactive({ unsubscribed: true, recent7d: false, internal: true })
 const setting = reactive({ scheduleType: 'now', scheduledAt: null, rate: 1000, priority: 'normal' })
 const estimate = reactive({ segmentTotal: 0, excluded: 0, pickedCount: 0, total: 0, exact: true })
@@ -233,11 +246,10 @@ const selectedNames = computed(() =>
   segments.value.filter(s => selected.value.includes(s.id)).map(s => s.name).join(' / ')
 )
 const excludeText = computed(() => {
-  const on = []
-  if (exclude.unsubscribed) on.push('已退订')
+  const hard = ['已退订', '内部账号']
+  const on = hard.slice()
   if (exclude.recent7d) on.push('近7天已收')
-  if (exclude.internal) on.push('内部账号')
-  return on.length ? '排除 ' + on.join('、') : '不排除'
+  return `强制排除 ${hard.join('、')}` + (exclude.recent7d ? ' + 近7天已收' : '')
 })
 
 function toggleSeg(id) {
@@ -300,9 +312,17 @@ async function refreshEstimate() {
 
 async function confirmSend() {
   if (!canSend.value) return
-  if (setting.scheduleType === 'scheduled' && !setting.scheduledAt) {
-    ElMessage.warning('请选择定时发送时间')
-    return
+  if (setting.scheduleType === 'scheduled') {
+    if (!setting.scheduledAt) {
+      ElMessage.warning('请选择定时发送时间')
+      return
+    }
+    // F-3：后端对过去时间返回 422；前端提前拦住，避免运营填完一整套再被打回
+    const at = new Date(setting.scheduledAt)
+    if (!isNaN(at.getTime()) && at.getTime() - Date.now() < 60 * 1000) {
+      ElMessage.warning('定时时间必须晚于当前时间（至少 1 分钟后），请重新选择')
+      return
+    }
   }
   await refreshEstimate()
 
@@ -327,10 +347,45 @@ async function confirmSend() {
   }
 }
 
-async function doSend() {
-  submitting.value = true
+/**
+ * F-2：大批次（>5 万人）二次确认。
+ *
+ * 后端 CampaignController 对 estimate > 50000 的提交要求 confirmed=true，否则 422。
+ * 此前 P4 从不传该参数，运营选超 5 万人后怎么点都提交不了（死路）。
+ * 这里做真正的二次确认：弹框写明「本批次 X 人，超过 5 万，确认继续？」，
+ * 确认后带 confirmed=true 提交；取消则停在当前页，不做任何提交。
+ */
+const confirmedLarge = ref(false)
+
+/** 弹一次大批次确认；返回 true 表示用户确认继续 */
+async function askLargeBatchConfirm(total) {
+  const text = `本批次 ${total.toLocaleString('zh-CN')} 人，超过 5 万人阈值。` +
+    '大批量群发影响面大且发送后不可撤回，请再次确认收件人范围与文案无误。确认继续提交？'
   try {
-    const r = await api.createCampaign({
+    await ElMessageBox.confirm(text, '大批次二次确认', {
+      confirmButtonText: '确认继续提交',
+      cancelButtonText: '返回检查',
+      type: 'warning',
+      distinguishCancelAndClose: true
+    })
+    return true
+  } catch (e) {
+    return false
+  }
+}
+
+async function doSend() {
+  if (!canSend.value) return
+  const total = Number(estimate.total || 0)
+  if (total > LARGE_BATCH_THRESHOLD && !confirmedLarge.value) {
+    if (!(await askLargeBatchConfirm(total))) return
+    confirmedLarge.value = true
+  }
+
+  submitting.value = true
+  let retried = false
+  try {
+    const payload = {
       templateId: editorCfg.value.templateId,
       name: editorCfg.value.name,
       type: editorCfg.value.type,
@@ -344,15 +399,44 @@ async function doSend() {
       scheduledAt: setting.scheduledAt,
       rate: setting.rate,
       priority: setting.priority
-    })
+    }
+    if (total > LARGE_BATCH_THRESHOLD) payload.confirmed = true
+
+    let r
+    try {
+      r = await api.createCampaign(payload)
+    } catch (e) {
+      // 展示人数与后端实时统计有偏差时，后端可能判定超阈值而前端没弹二次确认：
+      // 此时补一次确认并带 confirmed 重投，而不是让运营卡在 422 上无路可走。
+      if (!isLargeBatchRejected(e) || confirmedLarge.value) throw e
+      const latest = Number((e?.response?.data?.errors || []).join(' ').match(/(\d+)\s*人/)?.[1]
+        || estimate.total || 0)
+      if (!(await askLargeBatchConfirm(latest))) return
+      confirmedLarge.value = true
+      payload.confirmed = true
+      retried = true
+      r = await api.createCampaign(payload)
+    }
+
     confirmVisible.value = false
+    confirmedLarge.value = false
     sessionStorage.removeItem('mailops_editor')
     const batchNo = r.batchNo || r.batch_no
     ElMessage.success(`已受理：${batchNo}${r.total ? `（${Number(r.total).toLocaleString('zh-CN')} 人）` : ''}`)
     router.push('/detail/' + batchNo)
   } catch (e) {
-    // 422（分区不存在 / 分类为空 / 服务商未配置）由拦截器展示后端文案，弹窗保持打开便于修改
+    // 其余 422（分区不存在 / 分类为空 / 服务商未配置）由拦截器展示后端文案，弹窗保持打开便于修改
+    if (retried) confirmedLarge.value = false
   } finally { submitting.value = false }
+}
+
+/** 后端因超过 5 万人阈值拒绝（同时兼容 message 与 errors 两种错误体） */
+function isLargeBatchRejected(e) {
+  if (e?.response?.status !== 422) return false
+  const data = e.response.data || {}
+  const text = [data.message, ...(Array.isArray(data.errors) ? data.errors : [])]
+    .filter(Boolean).join(' ')
+  return /50000|5\s*万/.test(text)
 }
 
 function backToEditor() {
@@ -427,6 +511,8 @@ onMounted(async () => {
 .ex-title { font-size: 13px; font-weight: 600; color: #6b7a90; margin-bottom: 10px; }
 .ex-list { display: flex; gap: 26px; flex-wrap: wrap; }
 .ex-note { font-size: 12px; color: #a0713a; margin-top: 10px; line-height: 1.7; }
+/* F-4：强制排除项的「（强制）」标记，禁用态下仍清晰可读 */
+.ex-lock { color: #a0713a; font-size: 12px; margin-left: 2px; }
 .cand-box, .picked-box { margin-top: 12px; border: 1px solid #e6ebf2; border-radius: 8px; overflow: hidden; }
 .picked-box { border-color: #cfe0fa; background: #fafcff; }
 .pk-title { padding: 9px 14px; font-size: 12.5px; font-weight: 600; color: #2f7cf6; background: #f2f7ff; }
@@ -441,6 +527,8 @@ onMounted(async () => {
 .cand-tier { color: #6b7a90; font-size: 12px; margin-right: 10px; }
 .cand-credits { color: #f79009; font-size: 12px; }
 .field-note { font-size: 12px; color: #8b9bb0; margin-left: 10px; }
+/* F-3：定时发送说明（多行，独占一行，不挤在日期选择器右侧） */
+.sched-note { display: block; margin-left: 0; line-height: 1.7; }
 .sum-bar {
   position: sticky; bottom: 0; background: #fff; border: 1px solid #e6ebf2;
   border-radius: 10px; padding: 15px 20px; display: flex; align-items: center;

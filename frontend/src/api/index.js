@@ -67,6 +67,8 @@ export const api = {
   resumeCampaign: batchNo => http.post(`/campaigns/${batchNo}/resume`),
   cancelCampaign: batchNo => http.post(`/campaigns/${batchNo}/cancel`),
   retryFailed: batchNo => http.post(`/campaigns/${batchNo}/retry-failed`),
+  /** 重新构建收件人集合（F-6：构建失败时的自救入口，后端 B-4 提供） */
+  rebuildCampaign: batchNo => http.post(`/campaigns/${batchNo}/rebuild`),
 
   // 进度与明细（方案 9.3）
   campaignProgress: (batchNo, opts = {}) => http.get(`/campaigns/${batchNo}/progress`, { silent: true, ...opts }),

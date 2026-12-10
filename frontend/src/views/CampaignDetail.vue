@@ -48,6 +48,10 @@
       <el-button v-if="canRetry" size="small" type="warning" :loading="acting" @click="retryFailed">
         重试失败项
       </el-button>
+      <!-- F-6：构建失败/未构建时的自救入口（后端 B-4 rebuild；仅运营/管理员可见） -->
+      <el-button v-if="canRebuild" size="small" type="primary" plain :loading="acting" @click="rebuild">
+        重新构建
+      </el-button>
       <el-button size="small" @click="refresh" :loading="refreshing">
         <el-icon style="margin-right:3px"><Refresh /></el-icon>刷新
       </el-button>
@@ -121,6 +125,17 @@
 
       <el-alert v-if="buildStatus === 'building'" type="info" :closable="false" style="margin-top:14px">
         收件人构建中（已完成 {{ fmt(stats.total) }} 条），构建完成后总数才会是终值。
+        构建超过 10 分钟未完成时后端会自动重建；若反复失败会置为「构建失败」，届时可点上方「重新构建」手动重试。
+      </el-alert>
+
+      <!-- F-6：构建失败必须显式告知并提供自救入口，不能只显示一行 0 -->
+      <el-alert v-if="buildStatus === 'failed'" type="error" :closable="false" style="margin-top:14px">
+        <template #title>
+          收件人构建失败，该批次当前无法发送
+          <span v-if="buildError" class="build-err">原因：{{ buildError }}</span>
+          <el-button v-if="canRebuild" link type="primary" size="small"
+                     style="margin-left:8px" @click="rebuild">重新构建</el-button>
+        </template>
       </el-alert>
     </div>
 
@@ -165,8 +180,17 @@
         </el-alert>
 
         <el-table :data="rcp.rows" v-loading="rcp.loading" size="small"
-                  :empty-text="emptyText"
                   :header-cell-style="{background:'#f7f9fc'}" style="width:100%">
+          <!-- F-7：空态按界面设计 2.4 / 5.4 区分，不再一律「暂无数据」 -->
+          <template #empty>
+            <div class="tbl-empty">
+              <el-empty :image-size="60" :description="emptyState.text">
+                <el-button v-if="emptyState.action" link type="primary" @click="emptyState.onAction">
+                  {{ emptyState.action }}
+                </el-button>
+              </el-empty>
+            </div>
+          </template>
           <el-table-column prop="email" label="收件人" min-width="180" show-overflow-tooltip />
           <el-table-column label="状态" width="96">
             <template #default="{ row }">
@@ -211,7 +235,14 @@
             <div class="recv-row"><span>单独添加</span><b>{{ pickedList.length ? pickedList.length + ' 人' : '无' }}</b></div>
             <div class="recv-row"><span>排除规则</span><b>{{ excludeText }}</b></div>
             <div class="recv-row"><span>优先级</span><b>{{ campaign.priority === 'high' ? '高优先级' : '普通' }}</b></div>
-            <div class="recv-row"><span>发送方式</span><b>{{ campaign.schedule_type === 'scheduled' ? '定时发送' : '立即发送' }}</b></div>
+            <div class="recv-row"><span>发送方式</span><b>
+              <template v-if="campaign.schedule_type === 'scheduled'">
+                定时发送
+                <span class="sched-at">（计划 {{ campaign.send_time || '—' }}）</span>
+                <span v-if="campaign.status === 'scheduled'" class="sched-at">· 到点自动开始，开始前可取消</span>
+              </template>
+              <template v-else>立即发送</template>
+            </b></div>
           </div>
 
           <div v-if="pickedList.length" class="picked-list">
@@ -233,7 +264,9 @@
           <div class="sec-head"><el-icon><Message /></el-icon> 邮件内容</div>
           <div class="email-frame">
             <div class="preview-subject">Subject：{{ campaign.subject || '（无主题）' }}</div>
-            <iframe ref="iframeRef" style="height:520px" />
+            <!-- F-1：预览沙箱。sandbox 最小权限（不含 allow-same-origin / allow-scripts），
+                 渲染 HTML 里任何脚本都不执行，且与主站隔离为独立源 -->
+            <iframe ref="iframeRef" style="height:520px" sandbox="" />
           </div>
         </div>
       </div>
@@ -252,6 +285,7 @@ import {
   uiStatus, isPaused, isRunning, modeLabel, recipientStatusLabel,
   RECIPIENT_FILTERS, rateLabel, rateValue
 } from '../utils/status'
+import { sanitizeRenderedHtml } from '../utils/sanitize'
 
 const route = useRoute()
 const router = useRouter()
@@ -272,19 +306,62 @@ const loadError = ref(null)
 /** 进度数字（/progress 轻量接口，回退到批次详情字段） */
 const stats = ref({ total: 0, ok: 0, fail: 0, inflight: 0, delivered: 0, bounced: 0, complained: 0, unsubscribed: 0 })
 const buildStatus = ref('')
+/** 构建失败原因（F-6：详情接口 last_error 字段） */
+const buildError = ref('')
 
 const rcp = ref({ rows: [], total: 0, page: 1, size: 50, filter: 'all', loading: false, error: '' })
 
 /**
- * 明细空态文案：区分"这批本来就没有失败"、"分母还没构建完"、"拉取失败"三种情况。
- * 拉取失败时绝不能显示"暂无失败记录"——那是在没有数据的情况下下结论。
+ * F-7 明细空态：按界面设计 2.4 / 5.4 区分四种情况，不再一律「暂无数据」。
+ *
+ * 1) 拉取失败 → 不能说"没有记录"，否则是在没数据的情况下下结论；
+ * 2) 构建中 → 明细尚未生成（不是"真的没有"）；
+ * 3) 批次确实没有收件人 → 该批次没有收件人明细；
+ * 4) 筛选/翻页导致为空 → 按筛选区分：全批无失败 vs 当前筛选无记录 vs 翻页越界。
  */
-const emptyText = computed(() => {
-  if (rcp.value.error) return '明细加载失败，请点上方「重试」重新拉取'
-  if (buildStatus.value === 'building') return '收件人构建中，明细稍后出现'
-  if (rcp.value.filter === 'failed') return '本批次暂无失败记录'
-  if (rcp.value.filter === 'sent') return '本批次暂无提交成功的记录'
-  return '暂无收件人明细'
+const FAILED_FILTER_LABEL = { failed: '失败', sent: '提交成功', pending: '进行中', bounced: '退信' }
+
+const emptyState = computed(() => {
+  const total = rcp.value.total || 0
+  const filter = rcp.value.filter
+  const page = rcp.value.page || 1
+
+  // 1) 拉取失败：给出重试入口，绝不下"没有记录"的结论
+  if (rcp.value.error) {
+    return { text: '明细加载失败，请点上方「重试」重新拉取', action: '', onAction: () => {} }
+  }
+  // 2) 构建中：明细尚未生成
+  if (buildStatus.value === 'building') {
+    return { text: '收件人明细尚未生成，构建完成后可查看', action: '', onAction: () => {} }
+  }
+  // 3) 翻页越界（本筛选有数据但当前页为空）
+  if (total > 0 && page > 1) {
+    return {
+      text: `已经到底了，共 ${total.toLocaleString('zh-CN')} 条${FAILED_FILTER_LABEL[filter] || ''}记录，请回到第 1 页`,
+      action: '回到第 1 页',
+      onAction: () => { rcp.value.page = 1; loadRecipients() }
+    }
+  }
+  // 4) 批次整体没有收件人
+  const batchTotal = stats.value.total || 0
+  if (!filter || filter === 'all') {
+    return batchTotal === 0 && campaign.value.status !== 'sending'
+      ? { text: '该批次没有收件人明细', action: '', onAction: () => {} }
+      : { text: '暂无收件人明细', action: '', onAction: () => {} }
+  }
+  // 5) 按筛选区分：批次本来就没有失败（成功率 100%）≠ 当前筛选没记录
+  if (filter === 'failed' && (stats.value.fail || 0) === 0) {
+    return {
+      text: '该批次没有失败记录（提交成功率 100%）',
+      action: '切回全部',
+      onAction: () => switchFilter('all')
+    }
+  }
+  return {
+    text: `暂无收件人明细：当前筛选条件下没有${FAILED_FILTER_LABEL[filter] || '匹配'}记录`,
+    action: '切回全部',
+    onAction: () => switchFilter('all')
+  }
 })
 const errorBreakdown = ref([])
 
@@ -383,6 +460,22 @@ const canRetry = computed(() =>
   auth.can('batch:retry') && (stats.value.fail || 0) > 0 &&
   ['sent', 'partial', 'failed'].includes(campaign.value.status)
 )
+/**
+ * F-6：重新构建入口。
+ *
+ * 只在「构建失败 / 未构建」且批次未终结时渲染（与后端 CampaignController#rebuild 的状态校验一致）：
+ * build_status ∈ {failed, pending}，status ∉ {sent, partial, cancelled}。
+ * 权限按后端 @RequirePermission({campaign:send})，只给运营/管理员，viewer 不渲染该按钮。
+ * 两个额外排除：
+ *   - building：后端对 building 返回 409，界面上不该出现点了必错的按钮；
+ *   - scheduled + pending：定时批次是「等到了点才构建」，不是构建失败，重建会提前消耗一次性构建。
+ */
+const canRebuild = computed(() => {
+  const s = campaign.value.status
+  if (!canOperate.value || ['sent', 'partial', 'cancelled'].includes(s)) return false
+  if (buildStatus.value === 'failed') return true
+  return buildStatus.value === 'pending' && s !== 'scheduled'
+})
 
 function applyStats(src) {
   stats.value = {
@@ -405,12 +498,14 @@ async function loadDetail() {
     loadError.value = null
     campaign.value = c
     buildStatus.value = c.build_status || c.buildStatus || 'done'
+    buildError.value = (buildStatus.value === 'failed' ? (c.last_error || '') : '')
     simulated.value = c.mode === 'simulated'
     applyStats(c)
     await nextTick()
     if (iframeRef.value) {
-      iframeRef.value.srcdoc = c.rendered_html ||
-        '<body style="background:#170a1e;color:#8b7a99;font-family:sans-serif;padding:40px;text-align:center">该批次未保存渲染快照</body>'
+      // F-1：进 iframe 前先做前端协议白名单清洗（后端渲染层另有独立拦截，两侧都要有）
+      iframeRef.value.srcdoc = sanitizeRenderedHtml(c.rendered_html ||
+        '<body style="background:#170a1e;color:#8b7a99;font-family:sans-serif;padding:40px;text-align:center">该批次未保存渲染快照</body>').html
     }
   } catch (e) {
     loadError.value = describeLoadError(e)
@@ -496,6 +591,7 @@ async function refreshOnce() {
     const c = await api.getCampaign(route.params.batchNo)
     campaign.value = c
     buildStatus.value = c.build_status || c.buildStatus || 'done'
+    buildError.value = (buildStatus.value === 'failed' ? (c.last_error || '') : '')
     simulated.value = c.mode === 'simulated'
     applyStats(c)
   } catch (e) { /* 忽略 */ }
@@ -571,6 +667,13 @@ function reloadRecipients() {
   loadRecipients()
 }
 
+/** 明细筛选切换（供空态"切回全部/回到第 1 页"动作与顶部下拉共用） */
+function switchFilter(value) {
+  rcp.value.filter = value
+  rcp.value.page = 1
+  loadRecipients()
+}
+
 /** 点统计卡"失败"直接筛出失败明细并滚到表格（S3 入口） */
 async function jumpToFailed() {
   if (!stats.value.fail) return
@@ -632,6 +735,34 @@ async function retryFailed() {
     await loadRecipients()
     startPolling()
   } catch (e) { /* 拦截器已提示 */ } finally { acting.value = false }
+}
+
+/**
+ * F-6：重新构建收件人集合（构建失败/未构建时的自救入口）。
+ *
+ * 弹确认框说明意图（重建会清掉当前收件人集合重新拉取，但不会重复投递——该批次还没真正发送）。
+ * 成功后立即刷新详情：build_status 会变回 building，按钮随之消失；
+ * 若后端 409/422（状态已变化或不允许重建），由拦截器展示原因，本处只做轻量提示。
+ */
+async function rebuild() {
+  try {
+    await ElMessageBox.confirm(
+      '该批次收件人集合构建失败或未完成，重新构建会重新拉取一次收件人并回填人数。' +
+      '此操作不会重复投递邮件（批次尚未进入发送）。确认重新构建？',
+      '重新构建收件人', { confirmButtonText: '重新构建', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch { return }
+
+  acting.value = true
+  try {
+    const r = await api.rebuildCampaign(campaign.value.batch_no)
+    ElMessage.success(r?.message || '已重新提交构建')
+    await refreshOnce()
+    startPolling()
+  } catch (e) {
+    // 409（building / 已终结）等由拦截器展示；refreshOnce 失败不阻塞
+    await refreshOnce().catch(() => {})
+  } finally { acting.value = false }
 }
 
 async function resend() {
@@ -738,6 +869,12 @@ onMounted(loadPage)
   font-size: 12px; color: #8b9bb0;
 }
 .rcp-tag { font-size: 11.5px; padding: 1px 8px; border-radius: 10px; background: #eef1f5; color: #6b7a90; }
+/* F-7：明细空态固定高 160px，避免表格塌陷（界面设计 2.4） */
+.tbl-empty { min-height: 160px; display: flex; align-items: center; justify-content: center; }
+.tbl-empty :deep(.el-empty__description p) { font-size: 13px; color: #5f6d82; }
+/* F-3/F-6：定时说明与构建失败原因（小字副标，不与主文案抢层级） */
+.sched-at { font-size: 12px; color: #8b9bb0; font-weight: 400; }
+.build-err { font-size: 12.5px; color: #8a3a34; font-weight: 400; margin-left: 6px; }
 .r-sent { background: #e8f7ee; color: #34a853; }
 .r-failed, .r-dead { background: #fdeceb; color: #f04438; }
 .r-sending, .r-pending { background: #e8f1fe; color: #2f7cf6; }

@@ -149,6 +149,16 @@ if [ "$ONLY" = "all" ] || [ "$ONLY" = "e2e" ]; then
   [ "${PIPESTATUS[0]}" -ne 0 ] && FAILED=1
 fi
 
+# ---------- 4b. 二期前端缺陷专项 ----------
+# F-1 预览 XSS / F-2 >5 万人二次确认 / F-3 定时发送 / F-4 强制排除 /
+# F-5 速率文案 / F-6 重新构建 / F-7 空态区分。59 条断言，全部在 jar 上跑。
+if [ "$ONLY" = "all" ] || [ "$ONLY" = "e2e" ]; then
+  say "4b. 二期前端缺陷专项（F-1 ～ F-7）"
+  $PY "$REPO/scripts/e2e/verify_fe_defects.py" "http://127.0.0.1:$MOCK_PORT" "$DSN" \
+    | tee "$LOG_DIR/fe-defects.log"
+  [ "${PIPESTATUS[0]}" -ne 0 ] && FAILED=1
+fi
+
 # ---------- 5. 故障注入 ----------
 if [ "$ONLY" = "all" ] || [ "$ONLY" = "faults" ]; then
   say "5. 故障注入（SMTP 550 / 退避重试 / 不可重试直落 failed）"

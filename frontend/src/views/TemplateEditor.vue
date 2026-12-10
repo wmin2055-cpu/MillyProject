@@ -166,7 +166,9 @@
           </div>
           <div class="email-frame" style="border-radius:0;border:none">
             <div class="preview-subject">Subject：{{ form.subject || '（未填写邮件主题）' }}</div>
-            <iframe ref="iframeRef" style="height:620px" />
+            <!-- F-1：预览沙箱。sandbox 最小权限（不含 allow-same-origin / allow-scripts），
+                 渲染 HTML 里任何脚本都不执行，且与主站隔离为独立源 -->
+            <iframe ref="iframeRef" style="height:620px" sandbox="" />
           </div>
         </div>
         <div v-if="warnings.length" class="warn-box">
@@ -185,6 +187,7 @@ import { ElMessage } from 'element-plus'
 import Sortable from 'sortablejs'
 import { api } from '../api'
 import { useAuthStore } from '../stores/auth'
+import { sanitizeRenderedHtml } from '../utils/sanitize'
 
 const route = useRoute()
 const router = useRouter()
@@ -268,7 +271,8 @@ async function render() {
     warnings.value = r.warnings || []
     await nextTick()
     if (iframeRef.value) {
-      iframeRef.value.srcdoc = r.html
+      // F-1：进 iframe 前先做前端协议白名单清洗（后端渲染层另有独立拦截，两侧都要有）
+      iframeRef.value.srcdoc = sanitizeRenderedHtml(r.html).html
     }
   } catch (e) { /* 拦截器已提示 */ }
 }
