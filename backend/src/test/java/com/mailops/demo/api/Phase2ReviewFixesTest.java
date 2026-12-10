@@ -252,6 +252,29 @@ class Phase2ReviewFixesTest {
         }
     }
 
+    // ==================== 图片上传超限：不许退化成 500 ====================
+
+    @Test
+    @DisplayName("上传超限返回 422 而不是 500，且提示里说明 5MB 上限")
+    void uploadTooLargeIsValidationNotServerError() {
+        // 生产实测：传 6MB 图片返回 500「服务端异常，请联系管理员」。
+        // 根因是 Spring 在 multipart 解析阶段就拒收（max-file-size=6MB），
+        // 请求没进 Controller，AssetController 里的 5MB 判断轮不到执行，
+        // MaxUploadSizeExceededException 落到 Exception 兜底 → 500。
+        // 这条断言锁死「必须按输入不合法处理」。
+        var handler = new GlobalExceptionHandler();
+        var resp = handler.handleUploadTooLarge(
+                new org.springframework.web.multipart.MaxUploadSizeExceededException(6 * 1024 * 1024));
+
+        assertEquals(422, resp.getStatusCode().value(),
+                "超限是用户输入问题，不是服务端故障，不能返 500");
+        String body = String.valueOf(resp.getBody());
+        assertTrue(body.contains("VALIDATION_FAILED"), "错误码应可被前端识别: " + body);
+        assertTrue(body.contains("5MB"), "要告诉用户具体上限: " + body);
+        assertFalse(body.contains("请联系管理员"),
+                "不能出现「服务端异常，请联系管理员」这种误导文案: " + body);
+    }
+
     static final class BatchNoFormat {
         static String format(String date, int seq) {
             try {

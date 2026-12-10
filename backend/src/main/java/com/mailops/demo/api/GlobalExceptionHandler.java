@@ -55,6 +55,18 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(422).body(base("VALIDATION_FAILED", "请求参数格式不正确"));
     }
 
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    public ResponseEntity<Map<String, Object>> handleUploadTooLarge(
+            org.springframework.web.multipart.MaxUploadSizeExceededException e) {
+        // Spring 在 multipart 解析阶段就拒收超限请求，此时请求还没进 Controller，
+        // AssetController 里的 5MB 判断根本轮不到执行。若不单独处理，
+        // 会落到下面的 Exception 兜底变成 500「服务端异常」——用户传张手机原图
+        // 就被告知"请联系管理员"，且误以为系统坏了。
+        // 这里按输入不合法返回 422，并说明具体上限与处置办法。
+        return ResponseEntity.status(422).body(base("VALIDATION_FAILED",
+                "图片超过 5MB 上限，请压缩后重试（手机原图通常 3–10MB，可用系统截图或降低分辨率）"));
+    }
+
     @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
     public ResponseEntity<Map<String, Object>> handleNotFound(Exception e) {
         return ResponseEntity.status(404).body(base("NOT_FOUND", "资源不存在"));
