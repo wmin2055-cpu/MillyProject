@@ -26,6 +26,10 @@ function normalizedAttr(value) {
 export function isSafeUrl(value) {
   const v = normalizedAttr(value)
   if (v === '' || v.startsWith('#')) return true // 空 / 页内锚点放行
+  // 站内相对路径（上传的素材就是这种：/api/assets/20261210/xxx.png）。
+  // 不含 scheme，不可能是 javascript:/data:，必须放行 —— 否则预览与实发不一致：
+  // 后端 safeHref 放行以 / 开头的路径，前端这里若拒掉，预览里图片就没有 src。
+  if (v.startsWith('/')) return true
   const proto = v.split(':')[0] + ':'
   return ALLOWED_PROTOCOLS.includes(proto)
 }

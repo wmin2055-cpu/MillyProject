@@ -108,6 +108,31 @@
                     <el-option value="single" label="单图" />
                     <el-option value="double" label="左右双图" />
                   </el-select>
+
+                  <!-- 图片上传：这里是运营唯一能放图的地方 -->
+                  <div class="img-slot" v-for="slot in (b.layout === 'double' ? [1, 2] : [1])" :key="slot">
+                    <div class="img-slot-label">
+                      {{ b.layout === 'double' ? (slot === 1 ? '左图' : '右图') : '图片' }}
+                    </div>
+                    <div v-if="imgOf(b, slot)" class="img-preview">
+                      <img :src="imgOf(b, slot)" alt="" />
+                      <div class="img-actions">
+                        <el-button link type="primary" size="small" @click="pickImage(b, slot)">更换</el-button>
+                        <el-button link type="danger" size="small" @click="clearImage(b, slot)">移除</el-button>
+                      </div>
+                    </div>
+                    <div v-else class="img-empty">
+                      <el-button size="small" :loading="uploading === slotKey(b, slot)"
+                                 @click="pickImage(b, slot)">＋ 上传图片</el-button>
+                      <span class="img-hint">PNG / JPG / GIF / WebP，单张 ≤ 5MB</span>
+                    </div>
+                    <input type="file" accept="image/png,image/jpeg,image/gif,image/webp"
+                           style="display:none" :ref="el => setFileRef(b.id, slot, el)"
+                           @change="e => onFileChange(b, slot, e)" />
+                  </div>
+
+                  <el-input v-model="b.altText" placeholder="图片说明（图片加载失败时显示，建议填写）"
+                            size="small" style="margin:8px 0" />
                   <el-input v-model="b.caption" placeholder="素材说明 / 图注" size="small" style="margin-bottom:8px" />
                   <el-input v-model="b.link" placeholder="超链接跳转地址" size="small" style="margin-bottom:8px" />
                   <el-input v-model="b.btnText" placeholder="按钮文案（留空不显示）" size="small" />
@@ -231,7 +256,7 @@ function newBlock(type) {
   const base = { id: type + '_' + Date.now() + Math.floor(Math.random() * 1000), type, on: true }
   switch (type) {
     case 'text': return { ...base, content: '', align: 'left', fontSize: 15, ctaText: '', ctaUrl: '' }
-    case 'media': return { ...base, layout: 'single', caption: '', link: '', btnText: '' }
+    case 'media': return { ...base, layout: 'single', imageUrl: '', imageUrl2: '', altText: '', caption: '', link: '', btnText: '' }
     case 'article': return { ...base, eyebrow: '', headline: '', lead: '', body: '', ctaText: '', ctaUrl: '' }
     case 'promo': return { ...base, title: '', links: [{ text: '', url: '' }] }
     case 'community': return { ...base, lead: '', name: '', url: '' }
@@ -263,6 +288,58 @@ function removeBlock(i) {
 /** 传给后端的 blocks：按数组顺序即渲染顺序 */
 function blocksPayload() {
   return blocks.value.map((b, i) => ({ ...b, order: i * 10 }))
+}
+
+// ---------- 图文模块的图片上传 ----------
+
+const uploading = ref(null)          // 正在上传的槽位 key
+const fileRefs = new Map()           // `${blockId}#${slot}` -> <input type=file>
+
+function slotKey(b, slot) { return `${b.id}#${slot}` }
+function setFileRef(blockId, slot, el) {
+  const k = `${blockId}#${slot}`
+  if (el) fileRefs.set(k, el)
+  else fileRefs.delete(k)
+}
+function imgOf(b, slot) {
+  return (slot === 2 ? b.imageUrl2 : b.imageUrl) || ''
+}
+function pickImage(b, slot) {
+  fileRefs.get(slotKey(b, slot))?.click()
+}
+function clearImage(b, slot) {
+  if (slot === 2) b.imageUrl2 = ''
+  else b.imageUrl = ''
+  render()
+}
+async function onFileChange(b, slot, e) {
+  const file = e.target.files && e.target.files[0]
+  e.target.value = ''                       // 允许同一文件重复选择
+  if (!file) return
+
+  // 前端先拦一道，省一次往返；后端仍会用魔数校验真实类型
+  if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) {
+    ElMessage.warning('仅支持 PNG / JPG / GIF / WebP')
+    return
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    ElMessage.warning('图片超过 5MB，请压缩后再上传')
+    return
+  }
+
+  const k = slotKey(b, slot)
+  uploading.value = k
+  try {
+    const r = await api.uploadAsset(file)
+    if (slot === 2) b.imageUrl2 = r.url
+    else b.imageUrl = r.url
+    await render()
+    ElMessage.success('图片已上传')
+  } catch (err) {
+    // 拦截器已提示后端文案（含 SVG 拒绝原因、超限原因）
+  } finally {
+    uploading.value = null
+  }
 }
 
 async function render() {
@@ -340,20 +417,21 @@ async function goSend() {
   router.push('/target')
 }
 
-onMounted(async () => {
-  // 发送模式：用于顶部横幅（拿不到就不显示，不阻塞编辑器）
-  try {
-    const h = await api.health()
-    simulated.value = (h.mailMode || h.mode) === 'simulated'
-    mailFrom.value = h.mailFrom || h.from || ''
-  } catch (e) { /* 忽略 */ }
-
-  // 先同步建好默认骨架，避免用户输入被后续异步初始化覆盖
+/** 重置为“全新模板”状态：清空表单、清空模块、清空模板 id 与编码 */
+function resetToBlank() {
+  templateId.value = null
+  code.value = ''
+  warnings.value = []
+  form.name = ''
+  form.type = '营销转化'
+  form.subject = ''
+  form.sender = 'Milly Studio'
+  form.enabled = true
   initSkeleton()
-  await nextTick()
-  initSortable()
-  await render()
+}
 
+/** 载入指定模板 / “再次群发”配置；两者都没有就保持空白骨架 */
+async function loadContent() {
   if (templateId.value) {
     const t = await api.getTemplate(templateId.value)
     form.name = t.name; form.type = t.type; form.subject = t.subject
@@ -361,24 +439,66 @@ onMounted(async () => {
     code.value = t.code
     try { blocks.value = JSON.parse(t.blocks) } catch { /* 保留骨架 */ }
     await render()
-  } else {
-    // 支持"再次群发"带过来的配置
-    const reuse = sessionStorage.getItem('mailops_reuse')
-    if (reuse) {
+    return
+  }
+
+  // 支持"再次群发"带过来的配置
+  const reuse = sessionStorage.getItem('mailops_reuse')
+  if (reuse) {
+    try {
       const r = JSON.parse(reuse)
       form.name = r.name + '（再次群发）'
       form.type = r.type; form.subject = r.subject; form.sender = r.sender
-      try {
-        const b = JSON.parse(r.blocks)
-        if (Array.isArray(b) && b.length) blocks.value = b
-      } catch { /* 保留骨架 */ }
-      sessionStorage.removeItem('mailops_reuse')
-      await render()
-    }
+      const b = JSON.parse(r.blocks)
+      if (Array.isArray(b) && b.length) blocks.value = b
+    } catch { /* 配置坏了就保持空白骨架，不能让编辑器打不开 */ }
+    sessionStorage.removeItem('mailops_reuse')
+    await render()
   }
+}
+
+/**
+ * 完整初始化：可重复调用。
+ *
+ * 关键点（线上缺陷修复）：`/editor/:id?` 是同一个路由记录，从 `/editor/1`
+ * 跳到 `/editor` 时 Vue Router 复用同一个组件实例，**不会重新执行 onMounted**，
+ * 于是“新建群发任务”会把上一个模板的名称、编码、模块全带过来。
+ * 所以既要 onMounted，也要 watch route.params.id 走同一套重置 + 载入逻辑。
+ *
+ * 注意顺序：先记住本次要加载的 id，再做 reset（reset 会把 templateId 清空），
+ * 否则会把“编辑已有模板”误当成“新建”，打开就是空白页。
+ */
+async function bootstrap() {
+  const wantId = route.params.id || null
+
+  // 发送模式：用于顶部横幅（拿不到就不显示，不阻塞编辑器）
+  try {
+    const h = await api.health()
+    simulated.value = (h.mailMode || h.mode) === 'simulated'
+    mailFrom.value = h.mailFrom || h.from || ''
+  } catch (e) { /* 忽略 */ }
+
+  resetToBlank()                 // 先同步建好默认骨架，避免用户输入被异步初始化覆盖
+  templateId.value = wantId      // reset 之后再把要编辑的模板 id 放回去
+  await nextTick()
+  initSortable()
+  await render()
+  await loadContent()
+}
+
+onMounted(bootstrap)
+
+// 路由参数变化（含 /editor/1 -> /editor 这种同组件跳转）必须重新初始化
+watch(() => route.params.id, async (newId, oldId) => {
+  if (newId === oldId) return
+  await bootstrap()
 })
 
-onBeforeUnmount(() => { clearTimeout(debounceTimer); sortable?.destroy() })
+onBeforeUnmount(() => {
+  clearTimeout(debounceTimer)
+  sortable?.destroy()
+  sortable = null
+})
 </script>
 
 <style scoped>
@@ -427,4 +547,16 @@ onBeforeUnmount(() => { clearTimeout(debounceTimer); sortable?.destroy() })
 }
 .warn-title { font-size: 13px; font-weight: 600; color: #b26a00; margin-bottom: 8px; }
 .warn-item { font-size: 12.5px; color: #a0713a; line-height: 1.7; }
+
+/* 图文模块的图片位：没有上传入口时运营无法在邮件里放图 */
+.img-slot { margin-bottom: 10px; }
+.img-slot-label { font-size: 12px; color: #6b7a90; margin-bottom: 6px; }
+.img-empty {
+  border: 1px dashed #d4dbe6; border-radius: 8px; padding: 14px;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: #fafbfd;
+}
+.img-hint { font-size: 11.5px; color: #98a6b8; }
+.img-preview { position: relative; border: 1px solid #e6ebf2; border-radius: 8px; padding: 8px; background: #fafbfd; }
+.img-preview img { display: block; width: 100%; max-height: 150px; object-fit: contain; border-radius: 6px; }
+.img-actions { margin-top: 6px; display: flex; gap: 12px; justify-content: flex-end; }
 </style>

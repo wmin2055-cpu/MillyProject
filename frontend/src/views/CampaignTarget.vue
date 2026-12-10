@@ -452,7 +452,12 @@ onMounted(async () => {
   } catch (e) { /* 忽略 */ }
 
   try {
-    segments.value = await api.listSegments()
+    // 分类卡上的人数必须并上 /segments/stats 的真实明细统计：
+    // /segments 只返回分类定义（无 cnt），只取它会让人数全部显示 0 人，
+    // 与「用户分类管理」页显示的真实人数互相矛盾（上线验收时按实测暴露）。
+    const [defs, stats] = await Promise.all([api.listSegments(), api.segmentStats()])
+    const cntById = Object.fromEntries((stats || []).map(s => [s.segment_id, s.cnt]))
+    segments.value = (defs || []).map(d => ({ ...d, cnt: cntById[d.id] ?? 0 }))
   } catch (e) { /* 拦截器已提示 */ }
 
   const raw = sessionStorage.getItem('mailops_editor')

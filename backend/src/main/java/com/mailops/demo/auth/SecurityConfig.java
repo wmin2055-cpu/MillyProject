@@ -47,6 +47,10 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
                 .requestMatchers("/api/unsubscribe/**").permitAll()
                 .requestMatchers("/api/callback/**").permitAll()
+                // 邮件素材（图片）读取必须匿名：收件人的邮件客户端没有登录态，
+                // 若要求登录，收件人看到的全是裂图。URL 含 32 位随机串，不可枚举。
+                // 上传（POST /api/assets）仍走 @RequirePermission("template:write")。
+                .requestMatchers(HttpMethod.GET, "/api/assets/**").permitAll()
                 // 前端页面与静态资源（登录页本身必须匿名可达）
                 .requestMatchers("/", "/index.html", "/app.js", "/app.css", "/favicon.ico",
                                  "/assets/**", "/error").permitAll()

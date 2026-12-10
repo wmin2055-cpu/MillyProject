@@ -125,6 +125,11 @@ public class MailRendererImpl {
                 .attr("cellpadding", "0").attr("cellspacing", "0").attr("border", "0");
         Element tr = row.appendElement("tr");
 
+        // 双图用 imageUrl + imageUrl2；单图只用 imageUrl（兼容只填了第二张的情况）
+        String[] urls = dual
+                ? new String[]{b.imageUrl, b.imageUrl2}
+                : new String[]{b.imageUrl != null && !b.imageUrl.isBlank() ? b.imageUrl : b.imageUrl2};
+
         int slots = dual ? 2 : 1;
         for (int i = 0; i < slots; i++) {
             Element c = tr.appendElement("td")
@@ -132,16 +137,32 @@ public class MailRendererImpl {
                     .attr("align", "center")
                     .attr("style", "padding:" + (dual ? "0 5px" : "0") + ";");
 
-            // 占位图（真实项目替换为素材 CDN 地址）
-            Element ph = c.appendElement("div").attr("style",
-                    "width:100%;height:150px;background:linear-gradient(135deg,#3a1c47,#5a2a6e);"
-                    + "border-radius:8px;line-height:150px;color:#8b6fa0;font-size:12px;text-align:center;");
-            ph.text("素材占位");
+            String src = (i < urls.length) ? safeHref(urls[i], w, "图文模块第 " + (i + 1) + " 张图") : null;
+            if (src != null) {
+                // 有图片：渲染真实 <img>。邮件客户端对 fixed width/height 支持最好，
+                // 同时保留 max-width:100% 防止在小屏溢出。
+                c.appendElement("img").attr("src", src)
+                        .attr("alt", notBlank(b.altText) ? b.altText : "")
+                        .attr("width", "560")
+                        .attr("style", "display:block;width:100%;max-width:100%;height:auto;"
+                                + "border-radius:8px;border:0;outline:none;text-decoration:none;");
+            } else {
+                // 没填图片：渲染占位块，并在 warnings 里明确提示（否则运营会以为已经放图了）
+                Element ph = c.appendElement("div").attr("style",
+                        "width:100%;height:150px;background:linear-gradient(135deg,#3a1c47,#5a2a6e);"
+                        + "border-radius:8px;line-height:150px;color:#8b6fa0;font-size:12px;text-align:center;");
+                ph.text("未选择图片");
+                if (notBlank(urls[i])) {
+                    w.add("图文模块第 " + (i + 1) + " 张图的地址不可用（仅支持 http/https 或上传后的站内地址），已改为占位");
+                } else {
+                    w.add("图文模块第 " + (i + 1) + " 张图尚未选择图片，邮件里会显示占位块");
+                }
+            }
             if (dual && i == 0) {
                 // VS 徽章只在左右双图布局展示（PRD 4.2.3 D）
                 c.appendElement("div").attr("style",
                         "margin-top:6px;color:#e12ce0;font-size:11px;font-weight:700;letter-spacing:1px;")
-                        .text("VS");
+                        .text(notBlank(b.badge) ? b.badge : "VS");
             }
         }
         if (notBlank(b.caption))

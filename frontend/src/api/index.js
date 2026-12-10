@@ -87,6 +87,17 @@ export const api = {
   // 预览（P2）
   preview: blocks => http.post('/mail/preview', blocks),
 
+  /**
+   * 上传邮件素材图片（图文模块用）。
+   * 走 multipart，返回 { url, contentType, size }；url 是相对路径 /api/assets/...
+   * 单独设 timeout：5MB 图片在慢网络下 20s 可能不够。
+   */
+  uploadAsset: file => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return http.post('/assets', fd, { timeout: 60000 })
+  },
+
   // 健康（含 mailMode：real / simulated）
   health: (opts = {}) => http.get('/health', { silent: true, ...opts })
 }

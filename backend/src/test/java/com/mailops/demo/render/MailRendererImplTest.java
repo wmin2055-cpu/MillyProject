@@ -142,4 +142,56 @@ class MailRendererImplTest {
         assertNotNull(out.html());
         assertEquals(2, out.warnings().size());
     }
+
+    @Test
+    @DisplayName("图文模块：填了图片地址就渲染 <img>，没填就占位并给告警")
+    void rendersMediaWithRealImageOrPlaceholder() {
+        Blocks.Media m = new Blocks.Media();
+        m.type = "media"; m.id = "m1"; m.order = 50;
+        m.layout = "single"; m.imageUrl = "https://cdn.example.com/a.png"; m.altText = "活动图";
+
+        var withImg = r.render(List.of(brand(), m, footer())).html();
+        assertTrue(withImg.contains("<img"), "有图必须渲染 img 标签");
+        assertTrue(withImg.contains("https://cdn.example.com/a.png"), "图片地址必须进 src");
+        assertTrue(withImg.contains("活动图"), "alt 文本必须进标签");
+        assertFalse(withImg.contains("未选择图片"), "有图时不得出现占位文案");
+
+        Blocks.Media empty = new Blocks.Media();
+        empty.type = "media"; empty.id = "m2"; empty.order = 50;
+        empty.layout = "single";
+
+        var out = r.render(List.of(brand(), empty, footer()));
+        assertTrue(out.html().contains("未选择图片"), "无图时必须出现占位提示");
+        assertTrue(out.warnings().stream().anyMatch(w -> w.contains("尚未选择图片")),
+                "无图时必须在合规提示里说明，否则运营会以为已经放图了");
+    }
+
+    @Test
+    @DisplayName("图文模块：双图布局渲染两张图，且危险协议被丢弃")
+    void rendersDoubleMediaAndRejectsBadScheme() {
+        Blocks.Media m = new Blocks.Media();
+        m.type = "media"; m.id = "m1"; m.order = 50;
+        m.layout = "double";
+        m.imageUrl = "https://cdn.example.com/left.jpg";
+        m.imageUrl2 = "javascript:alert(1)";   // 危险协议必须被 safeHref 拦掉
+
+        var out = r.render(List.of(brand(), m, footer()));
+        String html = out.html();
+        assertTrue(html.contains("left.jpg"), "左图必须渲染");
+        assertFalse(html.contains("javascript:"), "javascript: 协议必须被丢弃");
+        assertTrue(out.warnings().stream().anyMatch(w -> w.contains("不可用")),
+                "被丢弃的图片地址必须给告警");
+    }
+
+    @Test
+    @DisplayName("图文模块：站内上传的相对路径可放行（邮件客户端可直连取图）")
+    void allowsRelativeAssetUrl() {
+        Blocks.Media m = new Blocks.Media();
+        m.type = "media"; m.id = "m1"; m.order = 50;
+        m.layout = "single";
+        m.imageUrl = "/api/assets/20261210/abc123.png";
+
+        String html = r.render(List.of(brand(), m, footer())).html();
+        assertTrue(html.contains("/api/assets/20261210/abc123.png"), "站内相对路径必须放行");
+    }
 }

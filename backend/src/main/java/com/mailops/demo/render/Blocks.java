@@ -35,6 +35,12 @@ public class Blocks {
         public String link;
         public String btnText;
         public String badge = "VS";
+        /** 单图布局的图片地址（上传后返回的 /api/assets/xxx 或外部 http(s) 地址） */
+        public String imageUrl;
+        /** 双图布局的左图地址 */
+        public String imageUrl2;
+        /** 图片说明（图片未加载时显示） */
+        public String altText;
     }
 
     public static class Article extends Base implements MailRendererImpl.MailBlock {
