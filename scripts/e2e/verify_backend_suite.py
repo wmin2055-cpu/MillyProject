@@ -21,7 +21,7 @@ import time
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8099").rstrip("/")
 DSN = sys.argv[2] if len(sys.argv) > 2 else "postgresql://mailops@127.0.0.1:5432/mailops_qa"
-COOKIE = "/tmp/qa-be-cookie.txt"
+COOKIE = os.environ.get("QA_COOKIE") or f"/tmp/qa-be-cookie-{os.getpid()}.txt"
 # 退订密钥必须与受测实例一致（B-2 之后仓库里不再有可用的默认值）。
 # run_all.sh 会注入 MAIL_UNSUBSCRIBE_SECRET；这里只读环境，不写死任何密钥。
 UNSUB_SECRET = os.environ.get("MAIL_UNSUBSCRIBE_SECRET", "")
