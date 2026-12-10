@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mailops.demo.auth.RequirePermission;
 import com.mailops.demo.auth.PermissionInterceptor;
 import com.mailops.demo.mail.MailChannel;
+import com.mailops.demo.mail.Mask;
 import com.mailops.demo.render.MailRenderer;
 import com.mailops.demo.render.MailRendererImpl;
 import com.mailops.demo.service.*;
@@ -41,11 +42,14 @@ public class CampaignController {
     private final RecipientWriter recipientWriter;
     private final MailChannel mailChannel;
     private final DemoUserRepository demoUsers;
+    private final BatchNumberAllocator batchNoAllocator;
+    private final SubmitIdempotency submitIdempotency;
 
     public CampaignController(JdbcTemplate jdbc, MailRenderer renderer,
                               CollectionService collectionService, BuildExecutor buildExecutor,
                               RateGate rateGate, RecipientWriter recipientWriter,
-                              MailChannel mailChannel, DemoUserRepository demoUsers) {
+                              MailChannel mailChannel, DemoUserRepository demoUsers,
+                              BatchNumberAllocator batchNoAllocator, SubmitIdempotency submitIdempotency) {
         this.jdbc = jdbc;
         this.renderer = renderer;
         this.collectionService = collectionService;
@@ -54,6 +58,8 @@ public class CampaignController {
         this.recipientWriter = recipientWriter;
         this.mailChannel = mailChannel;
         this.demoUsers = demoUsers;
+        this.batchNoAllocator = batchNoAllocator;
+        this.submitIdempotency = submitIdempotency;
     }
 
     // ==================== 模板 ====================
@@ -87,6 +93,19 @@ public class CampaignController {
         // 操作人取会话，忽略请求体（M1-AC5）
         Long operatorId = PermissionInterceptor.requireUser().userId();
 
+        // 字段级校验（评审 P2-2）：与 DDL 对齐，超长直接 422 指明字段，不撞列宽变 500。
+        // mail_template.name VARCHAR(128) / subject VARCHAR(255) / sender VARCHAR(128) / type VARCHAR(32)
+        String name = str(body.get("name"), "未命名邮件");
+        String subject = str(body.get("subject"), "");
+        String sender = str(body.get("sender"), "Milly Studio");
+        String type = str(body.get("type"), "营销转化");
+        List<String> errors = new ArrayList<>();
+        errors.addAll(checkLength("name（模板名称）", name, 128));
+        errors.addAll(checkLength("subject（邮件主题）", subject, 255));
+        errors.addAll(checkLength("sender（发件人）", sender, 128));
+        errors.addAll(checkLength("type（邮件类型）", type, 32));
+        if (!errors.isEmpty()) throw ApiException.invalid(errors);
+
         if (idObj == null) {
             String code = "T" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyMMddHHmmss"));
             KeyHolder kh = new GeneratedKeyHolder();
@@ -95,10 +114,10 @@ public class CampaignController {
                     "INSERT INTO mail_template (code,name,type,subject,sender,enabled,blocks) VALUES (?,?,?,?,?,?,?::jsonb)",
                     new String[]{"id"});
                 ps.setString(1, code);
-                ps.setString(2, str(body.get("name"), "未命名邮件"));
-                ps.setString(3, str(body.get("type"), "营销转化"));
-                ps.setString(4, str(body.get("subject"), ""));
-                ps.setString(5, str(body.get("sender"), "Milly Studio"));
+                ps.setString(2, name);
+                ps.setString(3, type);
+                ps.setString(4, subject);
+                ps.setString(5, sender);
                 ps.setBoolean(6, !Boolean.FALSE.equals(body.get("enabled")));
                 ps.setString(7, blocksJson);
                 return ps;
@@ -109,15 +128,14 @@ public class CampaignController {
             audit("mail_template", String.valueOf(kh.getKey()), "create", operatorId, null, body.get("name"));
         } else {
             Long id = Long.valueOf(idObj.toString());
-            jdbc.update(
+            // 更新不存在的模板要 404，不能静默成功（否则前端以为保存了）
+            int n = jdbc.update(
                 "UPDATE mail_template SET name=?, type=?, subject=?, sender=?, enabled=?, " +
                 "blocks=?::jsonb, version=version+1, updated_at=now() WHERE id=?",
-                str(body.get("name"), "未命名邮件"),
-                str(body.get("type"), "营销转化"),
-                str(body.get("subject"), ""),
-                str(body.get("sender"), "Milly Studio"),
+                name, type, subject, sender,
                 !Boolean.FALSE.equals(body.get("enabled")),
                 blocksJson, id);
+            if (n == 0) throw ApiException.notFound("模板不存在：" + id);
             r.put("id", id);
             r.put("updated", true);
             audit("mail_template", String.valueOf(id), "update", operatorId, null, body.get("name"));
@@ -164,12 +182,14 @@ public class CampaignController {
             "SELECT b.id, b.batch_no, b.name, b.type, b.subject, b.status, " +
             "b.total, b.ok_cnt, b.fail_cnt, b.inflight_cnt, b.bounce_cnt, b.complaint_cnt, " +
             "b.mode, b.build_status, b.rate_per_hour, b.schedule_type, " +
-            "b.template_snapshot::text AS snapshot, " +
             "COALESCE(b.segments::text,'[]') AS segments, " +
             "COALESCE(b.picked_users::text,'[]') AS picked_users, " +
             "to_char(COALESCE(b.scheduled_at, b.created_at),'YYYY-MM-DD HH24:MI') AS send_time " +
             "FROM mail_batch b" + where + " ORDER BY b.created_at DESC LIMIT ? OFFSET ?",
             pageArgs.toArray());
+        // 评审 I-6：列表页用不到 template_snapshot（一行可能是几百 KB），只在详情/复用返回。
+        // 评审 P3-1：picked_users 里的邮箱在这里就脱敏，前端只展示不还原（S3-AC3 同一套标准）。
+        rows.forEach(CampaignController::maskPickedUsers);
 
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("rows", rows);
@@ -206,10 +226,50 @@ public class CampaignController {
                 ? Math.round(okc * 10000.0 / reach) / 100.0 : 0.0);
         b.put("note", "mode=real 时 ok_cnt 为服务商已接受数（提交成功率）；接入回执后另提供 deliveryRate");
 
+        // 评审 P3-1 / I-5：picked_users 的邮箱脱敏后再出接口。
+        // 同时给出 masked 标记，前端据此知道"这是脱敏值，不要指望能拿来提交"——
+        // 提交侧已改为只按 id 匹配（CollectionService），所以脱敏不影响复用/再次群发。
+        maskPickedUsers(b);
+
         List<Map<String, Object>> segs = jdbc.queryForList(
             "SELECT id, name, dim, op, min_val, max_val, unit FROM segment_def ORDER BY sort_no");
         b.put("segment_defs", segs);
         return b;
+    }
+
+    /**
+     * 把行里 picked_users（JSON 文本）解析后逐个脱敏邮箱，写回 picked_users（文本）与 picked_users_masked。
+     *
+     * 为什么不直接 SQL 层做：需要在 JSON 数组里逐个改字段，PG 侧要写一串 jsonb 函数，
+     * 可读性差且容易在 NULL/非数组形状上出错；行数上限是分页 200，Java 侧处理代价可忽略。
+     * 解析失败时**保留原值不脱敏也不回报错**是不行的（那就是泄漏），因此失败时清空成 []。
+     */
+    @SuppressWarnings("unchecked")
+    static void maskPickedUsers(Map<String, Object> row) {
+        Object raw = row.get("picked_users");
+        if (raw == null) return;
+        try {
+            Object parsed = JSON.readValue(raw.toString(), Object.class);
+            if (!(parsed instanceof List<?> list)) {
+                row.put("picked_users", "[]");
+                return;
+            }
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (Object o : list) {
+                if (!(o instanceof Map<?, ?> m)) continue;
+                Map<String, Object> item = new LinkedHashMap<>((Map<String, Object>) m);
+                Object email = item.get("email");
+                if (email != null) {
+                    item.put("email", Mask.email(email.toString()));
+                    item.put("emailMasked", true);
+                }
+                out.add(item);
+            }
+            row.put("picked_users", JSON.writeValueAsString(out));
+        } catch (Exception e) {
+            // 解析不了就清空：宁可让页面显示空列表，也不把可能含明文邮箱的原文透出去
+            row.put("picked_users", "[]");
+        }
     }
 
     /** 删除批次（admin） */
@@ -247,10 +307,8 @@ public class CampaignController {
         List<Map<String, Object>> picked = asMapList(req.get("pickedUsers"));
         Map<String, Object> excl = asMap(req.get("excludeRules"));
 
-        // 默认口径必须与提交接口一致：未显式关闭时，默认排除已退订与内部账号。
-        // 否则会出现"预览 6 人、提交 5 人"的对不上（M2-AC1 要求人数与最终行数一致）。
-        boolean exclUnsub = !Boolean.FALSE.equals(excl.get("unsubscribed"));
-        boolean exclInternal = !Boolean.FALSE.equals(excl.get("internal"));
+        // 退订/内部账号是强制排除（M2-AC4 / M7-3）：请求体里的开关不再影响口径，
+        // 只有 excludeRecent7d 是真正可选。这样"预览人数 == 最终行数"恒成立。
         boolean exclRecent7d = Boolean.TRUE.equals(excl.get("recent7d"));
 
         // 与提交接口一致：空选择是无效请求，不是"0 人"（避免前端把 0 当成正常结果继续提交）
@@ -258,7 +316,7 @@ public class CampaignController {
             throw ApiException.invalid(List.of("请至少选择一个分类或添加单人"));
         }
 
-        long total = collectionService.estimate(segIds, picked, exclUnsub, exclInternal, exclRecent7d);
+        long total = collectionService.estimate(segIds, picked, exclRecent7d);
 
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("segmentTotal", total);
@@ -266,7 +324,7 @@ public class CampaignController {
         r.put("pickedCount", picked.size());
         r.put("total", total);
         r.put("segments", segIds);
-        r.put("note", "人数为去重后并集，来自真实明细统计，与最终发送行数一致");
+        r.put("note", "人数为去重后并集，来自真实明细统计，与最终发送行数一致；已强制排除退订与内部账号");
         return r;
     }
 
@@ -275,11 +333,17 @@ public class CampaignController {
      *
      * 同步只做三件事：校验 → 落批次（status=sending/scheduled, build_status=building）→ 建限速门。
      * 返回 202，集合构建在后台进行，构建完成回填 total。
+     *
+     * 幂等（评审 B-8 / M6-AC1）：幂等键优先取请求头 `Idempotency-Key` 或请求体 `requestId`；
+     * 都没有时用报文内容哈希（仅在 mail.submit.idempotency-window-seconds 窗口内生效）。
+     * 命中已有键 → 直接返回原批次号与 200 语义（幂等，不是 409），不会重复建批次、不会重复投递。
      */
     @PostMapping("/campaigns")
     @Transactional
     @RequirePermission({"campaign:send"})
-    public Map<String, Object> createCampaign(@RequestBody Map<String, Object> body) {
+    public Map<String, Object> createCampaign(
+            @RequestBody Map<String, Object> body,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idemHeader) {
         List<String> errors = new ArrayList<>();
 
         Long templateId = body.get("templateId") == null ? null : parseLong(body.get("templateId"));
@@ -288,18 +352,41 @@ public class CampaignController {
         String subject = str(body.get("subject"), "");
         String sender = str(body.get("sender"), "Milly Studio");
         String scheduleType = str(body.get("scheduleType"), "now");
-        String scheduledAt = body.get("scheduledAt") == null ? null : body.get("scheduledAt").toString();
+        String scheduledAtRaw = body.get("scheduledAt") == null ? null : body.get("scheduledAt").toString();
         Integer rate = intOrNull(body.get("rate"));
         String priority = str(body.get("priority"), "normal");
+
+        // ---------- 字段级校验（评审 P2-2：不再让超长文本撞列宽变 500） ----------
+        // 长度上限与 DDL 对齐：mail_batch.name VARCHAR(128) / subject VARCHAR(255) / sender VARCHAR(128)
+        errors.addAll(checkLength("name（批次名称）", name, 128));
+        errors.addAll(checkLength("subject（邮件主题）", subject, 255));
+        errors.addAll(checkLength("sender（发件人）", sender, 128));
+        errors.addAll(checkLength("type（邮件类型）", type, 32));
 
         if (subject.isBlank()) errors.add("主题不能为空");
         if (rate == null || rate < 1) errors.add("速率必须为正整数（1000/3000/5000/10000）");
         if (!List.of("now", "scheduled").contains(scheduleType)) {
             errors.add("scheduleType 只能是 now 或 scheduled");
         }
-        if ("scheduled".equals(scheduleType) && (scheduledAt == null || scheduledAt.isBlank())) {
+        if ("scheduled".equals(scheduleType) && (scheduledAtRaw == null || scheduledAtRaw.isBlank())) {
             errors.add("定时发送必须提供 scheduledAt");
         }
+        // 定时时间必须是**未来**（评审 P2-2 派生：过去时间会让调度器立刻把批次当到期处理，
+        // 与用户"定时到某天"的意图相反）。允许 60 秒内的时钟偏差。
+        String scheduledAt = null;
+        if ("scheduled".equals(scheduleType) && scheduledAtRaw != null && !scheduledAtRaw.isBlank()) {
+            java.time.OffsetDateTime parsed = parseScheduledAt(scheduledAtRaw);
+            if (parsed == null) {
+                errors.add("scheduledAt 格式非法，应为 ISO 时间（推荐带偏移：2026-12-09T10:00:00+08:00）");
+            } else if (parsed.toInstant().isBefore(java.time.Instant.now().minusSeconds(60))) {
+                errors.add("scheduledAt 不能是过去时间（" + scheduledAtRaw + "）");
+            } else {
+                // 统一按 Asia/Shanghai 落库，避免服务器时区不同导致整体偏移（评审 S-3）
+                scheduledAt = parsed.atZoneSameInstant(java.time.ZoneId.of("Asia/Shanghai"))
+                        .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ssXXX"));
+            }
+        }
+
         List<String> segIds = asStringList(body.get("segments"));
         List<Map<String, Object>> picked = asMapList(body.get("pickedUsers"));
         if (segIds.isEmpty() && picked.isEmpty()) {
@@ -312,6 +399,33 @@ public class CampaignController {
         // M2-AC7：数据源为演示表且未显式开启 → 422，且在渲染/落库之前就拒（不产生批次）
         collectionService.assertNotDemoSource();
 
+        // ---------- 幂等占位（评审 B-8） ----------
+        // 先算键、先占位，再建批次：占位与批次同事务，失败一起回滚，不留幽灵记录。
+        String idemKey = submitIdempotency.keyOf(
+                idemHeader == null ? firstNonBlank(body.get("requestId")) : idemHeader, body);
+        String batchNo = batchNoAllocator.next();
+        if (!submitIdempotency.reserve(idemKey, batchNo)) {
+            // 窗口内已有同一报文的批次：返回原批次号（幂等语义 200，不是 409），
+            // 调用方拿到的是"那次提交的结果"，不产生第二个批次号、不重复投递。
+            String existing = submitIdempotency.existingBatchNo(idemKey);
+            if (existing != null) {
+                Map<String, Object> row = jdbc.queryForMap(
+                    "SELECT batch_no, status, total, build_status, mode FROM mail_batch WHERE batch_no = ?",
+                    existing);
+                Map<String, Object> dup = new LinkedHashMap<>();
+                dup.put("batchNo", row.get("batch_no"));
+                dup.put("status", row.get("status"));
+                dup.put("buildStatus", row.get("build_status"));
+                dup.put("mode", row.get("mode"));
+                dup.put("total", row.get("total"));
+                dup.put("idempotent", true);
+                dup.put("message", "重复提交已识别，返回原批次 " + existing + "（未创建新批次）");
+                return dup;
+            }
+            // 极端情况：占位行存在但批次尚未可见（并发先到者还没提交完）
+            throw ApiException.conflict("相同请求正在处理中，请稍后查询批次列表（幂等键已占用）");
+        }
+
         // 渲染快照：发送时只读快照，不读模板最新版（M4-2 / M4-AC6）
         String blocksJson = toJson(body.get("blocks"));
         MailRenderer.Result rendered = renderer.render(parseBlocks(blocksJson));
@@ -319,20 +433,18 @@ public class CampaignController {
         // M9-AC2：目标月份分区不存在 → 明确拒绝，不产生批次
         collectionService.assertPartitionExists(java.time.LocalDate.now().withDayOfMonth(1));
 
-        String batchNo = nextBatchNo();
         String status = "scheduled".equals(scheduleType) ? "scheduled" : "sending";
         String mode = mailChannel.mode();
         long operatorId = PermissionInterceptor.requireUser().userId();
         String operator = PermissionInterceptor.requireUser().username();
 
         Map<String, Object> excl = asMap(body.get("excludeRules"));
-        boolean exclUnsub = !Boolean.FALSE.equals(excl.get("unsubscribed"));   // 默认排除已退订
-        boolean exclInternal = !Boolean.FALSE.equals(excl.get("internal"));
+        // 退订/内部账号强制排除，不再读请求体开关；只有 recent7d 可选
         boolean exclRecent7d = Boolean.TRUE.equals(excl.get("recent7d"));
 
         // 人数阈值二次确认（Q10：>50000 需确认；前端带 confirmed=true 表示已确认）
         if (!Boolean.TRUE.equals(body.get("confirmed"))) {
-            long estimate = collectionService.estimate(segIds, picked, exclUnsub, exclInternal, exclRecent7d);
+            long estimate = collectionService.estimate(segIds, picked, exclRecent7d);
             if (estimate > 50000) {
                 throw ApiException.invalid(List.of(
                     "本批次预计 " + estimate + " 人，超过 50000 人阈值，请在前端二次确认后重新提交（confirmed=true）"));
@@ -341,13 +453,14 @@ public class CampaignController {
 
         String finalBlocksJson = blocksJson;
         Integer finalRate = rate;
+        String finalScheduledAt = scheduledAt;
         KeyHolder kh = new GeneratedKeyHolder();
         jdbc.update(con -> {
             PreparedStatement ps = con.prepareStatement(
                 "INSERT INTO mail_batch (batch_no, template_id, template_snapshot, rendered_html, name, type, subject, sender, " +
                 "segments, picked_users, exclude_rules, schedule_type, scheduled_at, rate_per_hour, priority, status, total, " +
-                "operator_id, created_by, mode, build_status) " +
-                "VALUES (?,?,?::jsonb,?,?,?,?,?,?::jsonb,?::jsonb,?::jsonb,?,?::timestamptz,?,?,?,?,?,?,?,?)",
+                "operator_id, created_by, mode, build_status, build_started_at) " +
+                "VALUES (?,?,?::jsonb,?,?,?,?,?,?::jsonb,?::jsonb,?::jsonb,?,?::timestamptz,?,?,?,?,?,?,?,?,?)",
                 new String[]{"id"});
             int i = 1;
             ps.setString(i++, batchNo);
@@ -362,8 +475,8 @@ public class CampaignController {
             ps.setString(i++, toJson(body.get("pickedUsers")));
             ps.setString(i++, toJson(body.get("excludeRules")));
             ps.setString(i++, scheduleType);
-            if (scheduledAt == null || scheduledAt.isBlank()) ps.setNull(i++, Types.VARCHAR);
-            else ps.setString(i++, scheduledAt);
+            if (finalScheduledAt == null || finalScheduledAt.isBlank()) ps.setNull(i++, Types.VARCHAR);
+            else ps.setString(i++, finalScheduledAt);
             ps.setInt(i++, finalRate);
             ps.setString(i++, priority);
             ps.setString(i++, status);
@@ -372,6 +485,8 @@ public class CampaignController {
             ps.setString(i++, operator);
             ps.setString(i++, mode);
             ps.setString(i++, "now".equals(scheduleType) ? "building" : "pending");
+            if ("now".equals(scheduleType)) ps.setTimestamp(i++, Timestamp.from(java.time.Instant.now()));
+            else ps.setNull(i++, Types.TIMESTAMP);
             return ps;
         }, kh);
 
@@ -388,8 +503,7 @@ public class CampaignController {
             // 撞 mail_batch_slice_batch_id_fkey 外键违约，批次直接转 failed
             // （QA 报告的 P1-1「构建随机卡死/失败」就是这个竞态）。
             BuildExecutor.BuildTask task = new BuildExecutor.BuildTask(
-                    batchId, segIds, picked, exclUnsub, exclInternal, exclRecent7d,
-                    sliceSize(body));
+                    batchId, segIds, picked, exclRecent7d, sliceSize(body));
             submitAfterCommit(task);
         }
 
@@ -407,6 +521,56 @@ public class CampaignController {
                 ? "已受理，收件人构建中" + (mailChannel.isSimulated() ? "（当前为模拟发送，未真实投递）" : "")
                 : "已受理，将于 " + scheduledAt + " 开始发送");
         return r;
+    }
+
+    /**
+     * 重新构建（评审 B-4 的新增入口）。
+     *
+     * 用途：批次停在 build_status='failed'（构建报错/回写失败/僵尸兜底置失败）时，
+     * 运营可在详情页点「重新构建」把收件人集合重建一次，不必重新提交整批。
+     *
+     * 状态校验：只允许 failed / pending 且未终结的批次重建；building 表示正在构建
+     * （重复点会重复重建，唯一索引能挡住行重复但会浪费 IO），明确 409。
+     * sending/sent/partial/cancelled 不允许——那会二次投递。
+     */
+    @PostMapping("/campaigns/{batchNo}/rebuild")
+    @RequirePermission({"campaign:send"})
+    public Map<String, Object> rebuild(@PathVariable String batchNo) {
+        Map<String, Object> b = batchOrFail(batchNo);
+        long id = num(b.get("id"));
+        String status = String.valueOf(b.get("status"));
+        String buildStatus = String.valueOf(b.get("build_status"));
+        if ("building".equals(buildStatus)) {
+            throw ApiException.conflict("该批次正在构建中，请稍后刷新查看");
+        }
+        if (!List.of("pending", "failed").contains(buildStatus)) {
+            throw ApiException.conflict("只有构建失败或未构建的批次可以重新构建（当前 buildStatus=" + buildStatus + "）");
+        }
+        if (List.of("sent", "partial", "cancelled").contains(status)) {
+            throw ApiException.conflict("已终结的批次不能重新构建（当前 status=" + status + "），如需再次群发请用「再次群发」");
+        }
+
+        // 条件更新：并发点两次只会有一次成功，避免重复排队构建
+        int n = jdbc.update(
+            "UPDATE mail_batch SET build_status = 'building', build_started_at = now(), " +
+            "       build_attempts = build_attempts + 1, last_error = NULL, " +
+            "       status = CASE WHEN status IN ('draft','failed') THEN 'sending' ELSE status END, " +
+            "       started_at = COALESCE(started_at, now()) " +
+            " WHERE id = ? AND build_status = ?", id, buildStatus);
+        if (n == 0) throw ApiException.conflict("批次状态已变化，请刷新后重试");
+
+        try {
+            buildExecutor.submitFromDb(id);
+        } catch (ApiException e) {
+            // 队列满：回滚 build_status，避免批次卡在 building 等僵尸兜底
+            jdbc.update("UPDATE mail_batch SET build_status = ?, build_attempts = GREATEST(build_attempts - 1, 0) WHERE id = ?",
+                    buildStatus, id);
+            throw e;
+        }
+        audit("mail_batch", batchNo, "rebuild", PermissionInterceptor.requireUser().userId(),
+                buildStatus, "building");
+        return Map.of("batchNo", batchNo, "buildStatus", "building",
+                "message", "已重新提交构建，构建完成后 total 会自动回填");
     }
 
     /** 再次群发：读取原批次配置 */
@@ -486,15 +650,17 @@ public class CampaignController {
     public Map<String, Object> retryFailed(@PathVariable String batchNo) {
         Map<String, Object> b = batchOrFail(batchNo);
         long id = num(b.get("id"));
-        if ("sending".equals(b.get("status"))) {
-            // 发送中也可以补发失败项，但要把状态拉回 sending 才能被 Worker 领
-        }
+        // 评审 S-1：删除空 if 块（原注释说"发送中也可以补发"，无实际语句）。
+        // 实现上 retryFailed 只重置 failed/dead 行，sending 中也可以安全调用——
+        // 状态拉回在下面的 UPDATE 里统一处理。
         int retried = recipientWriter.retryFailed(id);
         if (retried > 0) {
             jdbc.update(
                 "UPDATE mail_batch SET status = CASE WHEN status IN ('partial','sent','failed') " +
                 "  THEN 'sending' ELSE status END, finished_at = NULL, last_error = NULL WHERE id = ?", id);
-            jdbc.update("UPDATE mail_recipient SET slice_id = slice_id WHERE batch_id = ?", id);
+            // 评审 S-2：原 `slice_id = slice_id` 是无操作（作者大概想"重算分片"），
+            // 改为真正刷新分片统计（refreshSlices 按明细聚合重写 ok/fail/total）。
+            recipientWriter.refreshSlices(id);
             audit("mail_batch", batchNo, "retry-failed", PermissionInterceptor.requireUser().userId(),
                     null, retried + " 条");
         }
@@ -618,7 +784,7 @@ public class CampaignController {
 
     private Map<String, Object> batchOrFail(String batchNo) {
         List<Map<String, Object>> rows = jdbc.queryForList(
-            "SELECT id, status, batch_no FROM mail_batch WHERE batch_no = ?", batchNo);
+            "SELECT id, status, batch_no, build_status FROM mail_batch WHERE batch_no = ?", batchNo);
         if (rows.isEmpty()) throw ApiException.notFound("批次不存在：" + batchNo);
         return rows.get(0);
     }
@@ -640,22 +806,49 @@ public class CampaignController {
     }
 
     /**
-     * 批次号：B + yyyyMMdd + "-" + 序号。
-     * 并发安全：同一秒多次提交不冲突——用 INSERT ... ON CONFLICT 重试，而不是 count(*)+1（M6-AC3）。
+     * 批次号：B + yyyyMMdd + "-" + 序号，序号按日重置、并发由数据库计数器保证（评审 B-7）。
+     * 卸载到 {@link BatchNumberAllocator}：单行原子自增，20 并发必得 20 个不同号。
      */
     private String nextBatchNo() {
-        String date = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
-        for (int attempt = 0; attempt < 20; attempt++) {
-            Long max = jdbc.queryForObject(
-                "SELECT COALESCE(MAX(CAST(SUBSTRING(batch_no FROM '-(\\d+)$') AS INT)), 0) " +
-                "FROM mail_batch WHERE batch_no LIKE ?", Long.class, "B" + date + "-%");
-            String candidate = String.format("B%s-%02d", date, (max == null ? 0 : max) + 1);
-            Integer used = jdbc.queryForObject(
-                "SELECT count(*) FROM mail_batch WHERE batch_no = ?", Integer.class, candidate);
-            if (used == null || used == 0) return candidate;
+        return batchNoAllocator.next();
+    }
+
+    /** 长度校验（与 DDL 列宽对齐）。返回错误列表，空列表表示通过。 */
+    private static List<String> checkLength(String field, String value, int max) {
+        if (value == null) return List.of();
+        if (value.length() <= max) return List.of();
+        return List.of(field + " 超长：" + value.length() + " 字符，上限 " + max + " 字符");
+    }
+
+    /**
+     * 解析 scheduledAt（评审 S-3）：支持带偏移的 ISO（2026-12-09T10:00:00+08:00）、
+     * 不带偏移的本地时间（2026-12-09T10:00:00 按 Asia/Shanghai 解释）、
+     * 以及空格分隔的 "2026-12-09 10:00:00"。解析失败返回 null。
+     */
+    static java.time.OffsetDateTime parseScheduledAt(String raw) {
+        String s = raw.trim().replace(' ', 'T');
+        var zone = java.time.ZoneId.of("Asia/Shanghai");
+        try {
+            return java.time.OffsetDateTime.parse(s);
+        } catch (Exception ignored) {
         }
-        // 极端并发下兜底：加纳秒后缀，保证唯一
-        return String.format("B%s-%02d", date, System.nanoTime() % 100000);
+        try {
+            return java.time.LocalDateTime.parse(s)
+                    .atZone(zone).toOffsetDateTime();
+        } catch (Exception ignored) {
+        }
+        try {
+            return java.time.LocalDate.parse(s).atStartOfDay(zone).toOffsetDateTime();
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static String firstNonBlank(Object... candidates) {
+        for (Object o : candidates) {
+            if (o != null && !o.toString().isBlank()) return o.toString().trim();
+        }
+        return null;
     }
 
     /**
@@ -676,7 +869,7 @@ public class CampaignController {
             @Override
             public void afterCommit() {
                 try {
-                    buildExecutor.submit(task);
+                    buildExecutor.submitAfterCommit(task);
                 } catch (Exception e) {
                     // 事务已提交、批次已落库：队列满也不能把 429 抛给调用方（响应已成型），
                     // 改为把批次标成 failed，运营可在详情页看到原因并用「重试」恢复。

@@ -165,8 +165,12 @@ public class SendWorker {
 
                 switch (outcome) {
                     case SENT -> pend.incOk();
-                    case RETRY_SCHEDULED, FAILED -> pend.incFail();
-                    case DEAD -> pend.incFail();
+                    // P3-3（评审 QA）：可重试失败**不**计入 fail_cnt。
+                    // RETRY_SCHEDULED 的明细行仍是 pending（等退避），此时若 incFail，
+                    // 页面上"失败 1"却点不出任何失败明细（fail_cnt 与 failed 行数不相等）。
+                    // 只有终态 failed / dead 才 incFail；终结时还会用明细聚合校正一次。
+                    case RETRY_SCHEDULED -> { /* 重试中，不计失败 */ }
+                    case FAILED, DEAD -> pend.incFail();
                 }
 
                 // ⑤ 计数器批量刷
@@ -238,7 +242,13 @@ public class SendWorker {
     public Map<String, Object> stats() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("enabled", enabled);
-        m.put("concurrency", concurrency);
+        // 评审 I-3：如实报串行。worker.concurrency 读入过但**不参与任何并发控制**——
+        // 发送主循环是单线程串行（每轮逐封 executor.execute），速率由 RateGate 控制。
+        // 之前把配置值当运行参数暴露会误导运维（以为 4 并发所以速率该 4 倍）。
+        m.put("concurrency", 1);
+        m.put("concurrencyNote", "发送循环为单线程串行，速率由 RateGate 预约式 pacing 控制；"
+                + "worker.concurrency 仅作配置占位，不参与并发");
+        m.put("configuredConcurrency", concurrency);
         m.put("mailMode", channel.mode());
         m.put("provider", channel.provider());
         m.put("pingBatches", pendings.size());

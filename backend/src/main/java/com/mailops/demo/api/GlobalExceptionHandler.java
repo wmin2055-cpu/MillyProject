@@ -60,6 +60,23 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(404).body(base("NOT_FOUND", "资源不存在"));
     }
 
+    @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
+    public ResponseEntity<Map<String, Object>> handleDataIntegrity(
+            org.springframework.dao.DataIntegrityViolationException e) {
+        // 兜底（评审 P2-2）：字段级校验是主防线，但唯一约束/列宽/非空约束这类
+        // 数据库侧拒绝不应该以 500"服务端异常"的形式抛给用户——那是把编程错误当运维故障。
+        // 记 error 日志（含 traceId）便于定位，对外统一 422 并说明是数据不合法。
+        log.error("数据完整性约束被触发 traceId={}", MDC.get("traceId"), e);
+        String msg = "提交的数据不合法（违反唯一约束或字段长度/取值限制），请检查后重试";
+        String detail = e.getMostSpecificCause() == null ? null : e.getMostSpecificCause().getMessage();
+        if (detail != null && (detail.contains("too long") || detail.contains("value too long"))) {
+            msg = "提交的数据超出字段长度限制，请缩短后重试";
+        } else if (detail != null && detail.contains("duplicate key")) {
+            msg = "数据已存在（唯一约束冲突），请不要重复提交";
+        }
+        return ResponseEntity.status(422).body(base("VALIDATION_FAILED", msg));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleOther(Exception e) {
         log.error("未处理异常 traceId={}", MDC.get("traceId"), e);

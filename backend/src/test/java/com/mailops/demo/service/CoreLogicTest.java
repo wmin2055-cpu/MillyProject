@@ -58,7 +58,7 @@ class CoreLogicTest {
     @Test
     @DisplayName("退订令牌对同一 (user,batch) 稳定，改任一参数验签即失败（M4-AC5）")
     void unsubscribeTokenBinding() {
-        Personalizer p = new Personalizer("test-secret", "http://127.0.0.1:8080");
+        Personalizer p = new Personalizer("test-secret-0123456789ab", "http://127.0.0.1:8080");
         String t = p.unsubscribeToken(42, 7);
         assertEquals(t, p.unsubscribeToken(42, 7), "同一对参数必须生成同一令牌");
         assertTrue(p.verifyToken(t, 42, 7));
@@ -71,8 +71,8 @@ class CoreLogicTest {
     @Test
     @DisplayName("退订令牌与密钥绑定：换密钥即失效")
     void unsubscribeTokenSecretBound() {
-        Personalizer a = new Personalizer("secret-a", "http://x");
-        Personalizer b = new Personalizer("secret-b", "http://x");
+        Personalizer a = new Personalizer("secret-aaaaaaaaaaaaaaaa", "http://x");
+        Personalizer b = new Personalizer("secret-bbbbbbbbbbbbbb", "http://x");
         String t = a.unsubscribeToken(1, 1);
         assertTrue(a.verifyToken(t, 1, 1));
         assertFalse(b.verifyToken(t, 1, 1));
@@ -81,7 +81,7 @@ class CoreLogicTest {
     @Test
     @DisplayName("退订链接是绝对 URL，带 u/b/token 三参数")
     void unsubscribeUrlShape() {
-        Personalizer p = new Personalizer("s", "http://127.0.0.1:8080/");
+        Personalizer p = new Personalizer("test-secret-0123456789ab", "http://127.0.0.1:8080/");
         String url = p.unsubscribeUrl(9, 3);
         assertTrue(url.startsWith("http://127.0.0.1:8080/api/unsubscribe?u=9&b=3&token="));
         // 结尾斜杠被规范化，不会出现双斜杠
@@ -93,7 +93,7 @@ class CoreLogicTest {
     @Test
     @DisplayName("逐封替换：昵称被 HTML 转义，退订链接指向该用户该批次（M4-AC4）")
     void personalizationReplacesAndEscapes() {
-        Personalizer p = new Personalizer("s", "http://h");
+        Personalizer p = new Personalizer("test-secret-0123456789ab", "http://h");
         String html = "<p>${nickname}</p><a href=\"${unsubscribeUrl}\">退订</a>";
         String out = p.render(html, 5, 2, "<script>alert(1)</script>", "a@b.com");
         assertFalse(out.contains("<script>"), "昵称里的标签必须被转义");
@@ -105,7 +105,7 @@ class CoreLogicTest {
     @Test
     @DisplayName("渲染后仍有未知占位符 → 抛异常，不投递半渲染报文（M4-AC3）")
     void personalizationRejectsUnknownPlaceholder() {
-        Personalizer p = new Personalizer("s", "http://h");
+        Personalizer p = new Personalizer("test-secret-0123456789ab", "http://h");
         String html = "<p>${unknownVar}</p><a href=\"${unsubscribeUrl}\">退订</a>";
         assertThrows(com.mailops.demo.mail.TemplatePlaceholderException.class,
                 () -> p.render(html, 1, 1, "n", "a@b.com"));
@@ -114,7 +114,7 @@ class CoreLogicTest {
     @Test
     @DisplayName("渲染后缺少退订链接 → 抛异常（合规硬要求）")
     void personalizationRequiresUnsubscribe() {
-        Personalizer p = new Personalizer("s", "http://h");
+        Personalizer p = new Personalizer("test-secret-0123456789ab", "http://h");
         assertThrows(com.mailops.demo.mail.TemplatePlaceholderException.class,
                 () -> p.render("<p>正文</p>", 1, 1, "n", "a@b.com"));
     }
@@ -208,7 +208,7 @@ class CoreLogicTest {
     @Test
     @DisplayName("退订令牌 = Base64URL(HMAC-SHA256('user:batch'))，与外部实现可互通")
     void unsubscribeTokenMatchesReferenceHmac() throws Exception {
-        String secret = "ref-secret";
+        String secret = "ref-secret-0123456789";
         Personalizer p = new Personalizer(secret, "http://h");
         Mac mac = Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));

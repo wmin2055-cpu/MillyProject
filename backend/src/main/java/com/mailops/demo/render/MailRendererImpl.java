@@ -174,8 +174,10 @@ public class MailRendererImpl {
             for (Blocks.Promo.Link l : b.links) {
                 if (l == null || !notBlank(l.text)) continue;   // 空文案不渲染
                 if (!notBlank(l.url)) { w.add("导流按钮「" + l.text + "」缺少链接，未渲染"); continue; }
+                String href = safeHref(l.url, w, "导流按钮「" + l.text + "」");
+                if (href == null) continue;                     // 协议不在白名单，已写告警并丢弃
                 Element a = td.appendElement("a")
-                        .attr("href", l.url)
+                        .attr("href", href)
                         .attr("style", "display:block;padding:11px 16px;margin-bottom:8px;background:#341a42;"
                                 + "border:1px solid #5a2a6e;border-radius:6px;color:#f0d9ff;"
                                 + "text-decoration:none;font-size:13.5px;");
@@ -184,12 +186,15 @@ public class MailRendererImpl {
         }
         // 高级优惠按钮：留空不显示（PRD 4.2.3 E）
         if (notBlank(b.highlightText) && notBlank(b.highlightUrl)) {
-            Element a = td.appendElement("a")
-                    .attr("href", b.highlightUrl)
-                    .attr("style", "display:block;text-align:center;padding:13px 20px;margin-top:6px;"
-                            + "background:#e12ce0;border-radius:6px;color:#fff;font-weight:700;"
-                            + "text-decoration:none;font-size:14.5px;");
-            a.text(b.highlightText);
+            String href = safeHref(b.highlightUrl, w, "高级优惠按钮「" + b.highlightText + "」");
+            if (href != null) {
+                Element a = td.appendElement("a")
+                        .attr("href", href)
+                        .attr("style", "display:block;text-align:center;padding:13px 20px;margin-top:6px;"
+                                + "background:#e12ce0;border-radius:6px;color:#fff;font-weight:700;"
+                                + "text-decoration:none;font-size:14.5px;");
+                a.text(b.highlightText);
+            }
         } else if (notBlank(b.highlightText)) {
             w.add("高级优惠按钮缺少链接，未渲染");
         }
@@ -200,13 +205,14 @@ public class MailRendererImpl {
         if (notBlank(b.lead))
             div(td, "font-size:13px;color:#b98fd0;margin-bottom:10px;", b.lead);
         if (notBlank(b.name)) {
-            if (notBlank(b.url)) {
-                Element a = td.appendElement("a").attr("href", b.url)
+            String href = notBlank(b.url) ? safeHref(b.url, w, "社群入口「" + b.name + "」") : null;
+            if (href != null) {
+                Element a = td.appendElement("a").attr("href", href)
                         .attr("style", "display:inline-block;padding:11px 26px;background:#8b2fd6;"
                                 + "border-radius:20px;color:#fff;text-decoration:none;font-size:13.5px;font-weight:600;");
                 a.text(b.name);
             } else {
-                w.add("社群入口缺少链接，未渲染按钮");
+                if (!notBlank(b.url)) w.add("社群入口缺少链接，未渲染按钮");
                 div(td, "font-size:13px;color:#c9b5d6;", b.name);
             }
         }
@@ -227,19 +233,69 @@ public class MailRendererImpl {
                     .text(b.unsubscribeText);
         }
         if (notBlank(b.privacyUrl)) {
-            Element d = td.appendElement("div").attr("style", "font-size:12px;color:#8b7a99;margin-top:4px;");
-            d.appendElement("a").attr("href", b.privacyUrl)
-                    .attr("style", "color:#b98fd0;text-decoration:underline;").text("隐私协议");
+            String href = safeHref(b.privacyUrl, w, "隐私协议链接");
+            if (href != null) {
+                Element d = td.appendElement("div").attr("style", "font-size:12px;color:#8b7a99;margin-top:4px;");
+                d.appendElement("a").attr("href", href)
+                        .attr("style", "color:#b98fd0;text-decoration:underline;").text("隐私协议");
+            }
         } else w.add("页脚缺少隐私协议入口（合规要求）");
     }
 
     // ---------- 工具 ----------
 
+    /**
+     * href/src 协议白名单（评审 B-3，安全红线）。
+     *
+     * 邮件正文最终进邮件客户端与后台预览（同源 srcdoc iframe）渲染，用户可编辑的
+     * 链接字段必须在这里就拦住 `javascript:` / `data:` / `vbscript:` / `file:` 等。
+     * 前端沙箱是第二道防线，**不能替代本层**。
+     *
+     * 放行：http / https / mailto / tel，以及站内相对路径（以 / 开头或以 # 开头的锚点）。
+     * 其它一律返回 null（调用方不渲染该按钮）并写一条 warnings。
+     */
+    static String safeHref(String raw, List<String> warnings, String where) {
+        if (raw == null) return null;
+        String v = raw.trim();
+        if (v.isEmpty()) return null;
+        // 站内相对路径 / 锚点：不含 scheme，安全
+        if (v.startsWith("/") || v.startsWith("#")) return v;
+        // 取 scheme（RFC3986: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"）
+        int colon = v.indexOf(':');
+        if (colon <= 0) return null;                       // 无 scheme 也不以 / # 开头 → 丢弃（如 "example.com"）
+        String scheme = v.substring(0, colon).toLowerCase(java.util.Locale.ROOT);
+        // 归一：去掉浏览器会忽略的控制字符/空白再判 scheme，防 "java\tscript:"
+        StringBuilder cleaned = new StringBuilder();
+        for (char c : scheme.toCharArray()) {
+            if (c <= 0x20 || c == 0x7f) continue;
+            cleaned.append(c);
+        }
+        scheme = cleaned.toString();
+        boolean ok = switch (scheme) {
+            case "http", "https", "mailto", "tel" -> true;
+            default -> false;
+        };
+        if (!ok) {
+            warnings.add(where + "的链接协议不在白名单（仅允许 http/https/mailto/tel），已丢弃：" + abbrev(raw));
+            return null;
+        }
+        // 通过白名单后仍要剔除可执行 scheme 的前置空白/控制字符，避免 " javascript:" 之类绕过
+        return v;
+    }
+
+    private static String abbrev(String s) {
+        String t = s.trim();
+        if (t.length() <= 60) return t;
+        return t.substring(0, 60) + "...";
+    }
+
     private void ctaButton(Element td, String text, String url, List<String> w) {
         if (!notBlank(text)) return;
         if (!notBlank(url)) { w.add("按钮「" + text + "」缺少跳转链接，按钮未渲染"); return; }
+        String href = safeHref(url, w, "按钮「" + text + "」");
+        if (href == null) return;
         Element wrap = td.appendElement("div").attr("style", "margin:10px 0 6px 0;");
-        wrap.appendElement("a").attr("href", url)
+        wrap.appendElement("a").attr("href", href)
                 .attr("style", "display:inline-block;padding:12px 28px;background:#e12ce0;color:#fff;"
                         + "text-decoration:none;border-radius:6px;font-weight:600;font-size:14px;")
                 .text(text);

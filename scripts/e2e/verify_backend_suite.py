@@ -13,6 +13,7 @@ import base64
 import hashlib
 import hmac as hmaclib
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -21,7 +22,9 @@ import time
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8099").rstrip("/")
 DSN = sys.argv[2] if len(sys.argv) > 2 else "postgresql://mailops@127.0.0.1:5432/mailops_qa"
 COOKIE = "/tmp/qa-be-cookie.txt"
-UNSUB_SECRET = "dev-only-change-me-in-production"
+# 退订密钥必须与受测实例一致（B-2 之后仓库里不再有可用的默认值）。
+# run_all.sh 会注入 MAIL_UNSUBSCRIBE_SECRET；这里只读环境，不写死任何密钥。
+UNSUB_SECRET = os.environ.get("MAIL_UNSUBSCRIBE_SECRET", "")
 results = []
 
 BLOCKS_OK = [
@@ -291,10 +294,21 @@ check("M7-AC2 退订后（勾选排除）明细无该用户", len(m7["勾选排�
 check("M7-AC2 退订后（不勾选排除）明细仍无该用户", len(m7["不勾选排除"]) == 0, m7["不勾选排除"])
 
 # ══════════ M2-AC7 演示数据源开关可被运维核对 ══════════
+# 评审 I-7 明确要求：匿名 /api/health 只回最小信息（status/dbOk/通道模式），
+# 不得暴露 demoSourceAllowed / recipientSource / 数据库版本 / worker 细节；
+# 诊断信息收敛到需登录的 /api/health/detail。所以这里断言两件事：
+#   ① 匿名 health 不泄露 demoSourceAllowed；
+#   ② 登录后 health/detail 能看到 demoSourceAllowed=true（运维核对能力没丢）。
 code, health = api("GET", "/api/health")
-check("M2-AC7 /api/health 暴露 demoSourceAllowed",
-      isinstance(health, dict) and "demoSourceAllowed" in health,
-      health.get("demoSourceAllowed") if isinstance(health, dict) else health)
+check("M2-AC7 匿名 /api/health 不暴露 demoSourceAllowed（I-7 收敛）",
+      isinstance(health, dict) and "demoSourceAllowed" not in health
+      and "recipientSource" not in health and "database" not in health,
+      health)
+
+code, detail = api("GET", "/api/health/detail")
+check("M2-AC7 登录后 /api/health/detail 显示演示数据源已开启（运维可核对）",
+      code == "200" and isinstance(detail, dict) and detail.get("demoSourceAllowed") is True,
+      detail.get("demoSourceAllowed") if isinstance(detail, dict) else detail)
 
 # ══════════ 边界：超长文本应按字段校验拒绝，不得 500 ══════════
 code, resp = api("POST", "/api/templates",

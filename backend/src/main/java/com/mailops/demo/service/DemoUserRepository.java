@@ -84,6 +84,21 @@ public class DemoUserRepository {
 
     // ==================== 退订闭环（合规路径，不受开关约束） ====================
 
+    /**
+     * 发送前二次校验（评审 B-6 第二道防线，M7-3）：该用户此刻是否仍可投递。
+     *
+     * 与 {@link #isUnsubscribed} 的区别：一次查询同时判两件事，且**不受演示数据源开关约束**——
+     * 这是合规判断，不是业务读取；开关关闭时也必须能判定"这人不能发"，
+     * 否则生产环境反而失去这道防线。用户不存在时返回 false（不发比发错安全）。
+     */
+    public boolean sendable(long userId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+            "SELECT unsubscribed, is_internal FROM " + DemoSourcePolicy.DEMO_TABLE + " WHERE id = ?", userId);
+        if (rows.isEmpty()) return false;
+        Map<String, Object> r = rows.get(0);
+        return !Boolean.TRUE.equals(r.get("unsubscribed")) && !Boolean.TRUE.equals(r.get("is_internal"));
+    }
+
     /** 退订页 / 退订提交用：查用户邮箱；不存在返回 null */
     public String emailForUnsubscribe(long userId) {
         List<String> rows = jdbc.queryForList(

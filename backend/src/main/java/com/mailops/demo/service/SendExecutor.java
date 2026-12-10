@@ -70,6 +70,16 @@ public class SendExecutor {
      * @return 本次结果，供 Worker 累加计数器
      */
     public RecipientWriter.Outcome execute(BatchContext ctx, MailQueue.Claimed item, int attempts) {
+        // 0. 第二道防线（评审 B-6 / M7-3）：领取后、投递前，再查一次退订/内部标记。
+        //    圈选（CollectionService）是第一道；这里兜住"提交后被退订/被标内部"的增量变化，
+        //    以及任何绕过圈选的路径。命中则直接终态 failed，不投递、不重试。
+        if (!demoUsers.sendable(item.userId())) {
+            writer.releaseSendOp(item.id());
+            writer.markFailed(item.id(), "UNSUBSCRIBED_OR_INTERNAL",
+                    "收件人已退订或为内部账号，按合规要求不投递（发送前二次校验）");
+            return RecipientWriter.Outcome.FAILED;
+        }
+
         // 1. 幂等占位：已占位说明这封已被处理过（崩溃重启场景），直接回收租约不再重复投递
         if (!writer.claimSendOp(item.id())) {
             writer.markFailed(item.id(), "DUPLICATE_SUPPRESSED", "重复投递已抑制（幂等占位存在）");

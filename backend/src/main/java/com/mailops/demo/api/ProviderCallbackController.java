@@ -10,6 +10,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -25,7 +27,13 @@ import java.util.*;
  *    服务商重推只记一条（S2-AC2）
  * 2. 必须先落库再处理：只做 INSERT ON CONFLICT DO NOTHING + 更新明细，不做重计算，
  *    保证 3 秒内返回 200（超时服务商会重推）
- * 3. 必须验签：回调地址公网可达，不验签等于让任何人伪造退信把状态改乱
+ * 3. 必须验签且 **fail-closed**：回调地址公网可达，不验签等于让任何人伪造退信把状态改乱。
+ *    密钥（mail.callback.secret / MAIL_CALLBACK_SECRET）未配置时**一律 401 拒绝**，
+ *    不做"没配就跳过验签"的 fail-open（评审 B-1，口径与 M2-AC7 一致）。
+ *
+ * 签名口径（对外契约，见 docs/design/后端实现说明.md §6.9）：
+ *   signature = Base64(HMAC-SHA256(secret, 原始请求体字节))，放在请求头 X-Callback-Signature。
+ *   同时兼容小写 hex 形式（部分服务商只给 hex）。比较为常量时间。
  *
  * 事件映射（3.5 表）：
  *   delivered            → 明细 sent，ok_cnt 不动（已计数）
@@ -53,6 +61,15 @@ public class ProviderCallbackController {
         this.counter = counter;
         this.callbackSecret = callbackSecret == null ? "" : callbackSecret.trim();
         this.enabled = enabled;
+        if (this.callbackSecret.isEmpty()) {
+            log.warn("mail.callback.secret 未配置（MAIL_CALLBACK_SECRET）：服务商回调一律 401 拒绝（fail-closed）。"
+                    + "接入真实服务商前必须配置密钥，否则送达/退信/投诉回执进不来");
+        }
+    }
+
+    /** 验签密钥是否已配置（供 /api/health 让运维核对，不暴露密钥本身） */
+    public boolean signatureConfigured() {
+        return !callbackSecret.isEmpty() && enabled;
     }
 
     /**
@@ -61,25 +78,32 @@ public class ProviderCallbackController {
      * 支持两种报文形态（按服务商实际报文适配，字段名做了兼容）：
      * - 单条：{eventType, status, errCode, errMsg, rcpt, msgId, endTime}
      * - 批量：{events: [...]}
+     *
+     * 报文用 **原始字符串** 接收：签名必须覆盖原始字节，重新序列化 Map 会因字段顺序/空白
+     * 与数字格式差异导致合法签名被判失败（评审 B-1 修复要点）。
      */
     @PostMapping("/provider")
-    public Map<String, Object> providerEvent(@RequestBody(required = false) Map<String, Object> body,
+    public Map<String, Object> providerEvent(@RequestBody(required = false) String rawBody,
                                              @RequestHeader(value = "X-Callback-Signature", required = false,
                                              defaultValue = "") String signature) {
         if (!enabled) {
             throw new com.mailops.demo.service.ApiException(503, "CALLBACK_DISABLED", "回调接口未启用");
         }
-        // 验签：配置了密钥就必须带正确签名（生产必须配置）
-        if (!callbackSecret.isEmpty() && !verifySignature(body, signature)) {
-            log.warn("服务商回调验签失败，已拒绝");
+        // ① 验签 fail-closed：密钥未配置 = 不可能有合法签名 = 一律拒绝
+        if (callbackSecret.isEmpty()) {
+            log.warn("拒绝回调：mail.callback.secret 未配置，fail-closed");
+            throw new com.mailops.demo.service.ApiException(401, "INVALID_SIGNATURE",
+                    "回调签名校验失败（服务端未配置验签密钥，已拒绝）");
+        }
+        String body = rawBody == null ? "" : rawBody;
+        if (!verifySignature(body, signature)) {
+            log.warn("服务商回调验签失败，已拒绝（body 长度 {}）", body.length());
             throw new com.mailops.demo.service.ApiException(401, "INVALID_SIGNATURE", "回调签名校验失败");
         }
-        if (body == null || body.isEmpty()) {
-            throw new com.mailops.demo.service.ApiException(422, "VALIDATION_FAILED", "回调报文为空");
-        }
 
+        Map<String, Object> parsed = parseBody(body);
         List<Map<String, Object>> events = new ArrayList<>();
-        Object eventsObj = body.get("events");
+        Object eventsObj = parsed.get("events");
         if (eventsObj instanceof List<?> list) {
             for (Object o : list) {
                 if (o instanceof Map<?, ?> m) {
@@ -88,8 +112,11 @@ public class ProviderCallbackController {
                     events.add(mm);
                 }
             }
-        } else {
-            events.add(body);
+        } else if (!parsed.isEmpty()) {
+            events.add(parsed);
+        }
+        if (events.isEmpty()) {
+            throw new com.mailops.demo.service.ApiException(422, "VALIDATION_FAILED", "回调报文为空");
         }
 
         int accepted = 0, duplicated = 0;
@@ -125,6 +152,17 @@ public class ProviderCallbackController {
         return r;
     }
 
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> parseBody(String raw) {
+        if (raw == null || raw.isBlank()) return Map.of();
+        try {
+            Object o = JSON.readValue(raw, Object.class);
+            return o instanceof Map ? (Map<String, Object>) o : Map.of();
+        } catch (Exception e) {
+            throw new com.mailops.demo.service.ApiException(422, "VALIDATION_FAILED", "回调报文不是合法 JSON");
+        }
+    }
+
     /**
      * 处理单条事件。
      *
@@ -136,61 +174,46 @@ public class ProviderCallbackController {
         String eventType = normalizeEventType(str(ev.get("eventType"), str(ev.get("event"), null)),
                 intOrNull(ev.get("status")));
         Instant eventTime = parseTime(str(ev.get("endTime"), str(ev.get("eventTime"), null)));
-        // 去重口径：截断到分钟，避免服务商重推时毫秒抖动导致唯一索引失效
-        Instant eventBucket = dedupBucket(eventTime);
 
         if (eventType == null) {
             throw new com.mailops.demo.service.ApiException(422, "VALIDATION_FAILED",
                     "无法识别的事件类型");
         }
 
-        // 关联明细：优先用 provider_msg_id，回退到 rcpt 邮箱 + 最近未终结的批次
+        // 关联明细：**只认 provider_msg_id**（评审 I-2）。
+        // 旧实现 msgId 缺失时按 rcpt 邮箱 `ORDER BY id DESC LIMIT 1` 回退，
+        // 会把回执算到"该邮箱最近一条明细"上——可能是别的批次、甚至已 bounced 的旧行，
+        // 导致计数与明细互相矛盾。宁可拒绝让服务商重推，也不要猜错归属。
+        String rcpt = str(ev.get("rcpt"), str(ev.get("to"), null));
+        if (msgId == null) {
+            throw new com.mailops.demo.service.ApiException(422, "VALIDATION_FAILED",
+                    "回执缺少 msgId（provider_msg_id）：无法确定归属明细，拒绝处理以避免跨批错配");
+        }
         Long recipientId = null;
         Long batchId = null;
-        if (msgId != null) {
-            List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT id, batch_id FROM mail_recipient WHERE provider_msg_id = ? LIMIT 1", msgId);
-            if (!rows.isEmpty()) {
-                recipientId = ((Number) rows.get(0).get("id")).longValue();
-                batchId = ((Number) rows.get(0).get("batch_id")).longValue();
-            }
-        }
-        String rcpt = str(ev.get("rcpt"), str(ev.get("to"), null));
-        if (recipientId == null && rcpt != null) {
-            List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT id, batch_id FROM mail_recipient WHERE email = ? " +
-                "ORDER BY id DESC LIMIT 1", rcpt);
-            if (!rows.isEmpty()) {
-                recipientId = ((Number) rows.get(0).get("id")).longValue();
-                batchId = ((Number) rows.get(0).get("batch_id")).longValue();
-            }
+        List<Map<String, Object>> rows = jdbc.queryForList(
+            "SELECT id, batch_id FROM mail_recipient WHERE provider_msg_id = ? LIMIT 1", msgId);
+        if (!rows.isEmpty()) {
+            recipientId = ((Number) rows.get(0).get("id")).longValue();
+            batchId = ((Number) rows.get(0).get("batch_id")).longValue();
         }
 
         String reason = truncate(str(ev.get("errMsg"), str(ev.get("reason"), null)), 128);
 
-        // ① 先落库（幂等去重）；provider_msg_id 为空时不能去重，仍入库便于排查
-        int inserted = 0;
-        if (msgId == null) {
-            inserted = jdbc.update(
-                "INSERT INTO mail_provider_event (event_time, provider, event_type, batch_id, recipient_id, " +
-                "email_hash, provider_msg_id, status_code, reason, raw_payload) " +
-                "VALUES (?,?,?,?,?,?,NULL,?,?,?::jsonb)",
-                Timestamp.from(eventBucket), provider, eventType, batchId, recipientId,
-                rcpt == null ? null : sha256(Mask.email(rcpt)),
-                intOrNull(ev.get("status")), reason, toJson(ev));
-        } else {
-            inserted = jdbc.update(
-                "INSERT INTO mail_provider_event (event_time, provider, event_type, batch_id, recipient_id, " +
-                "email_hash, provider_msg_id, status_code, reason, raw_payload) " +
-                "VALUES (?,?,?,?,?,?,?,?,?,?::jsonb) " +
-                "ON CONFLICT (provider, provider_msg_id, event_type, event_time) " +
-                "WHERE provider_msg_id IS NOT NULL DO NOTHING",
-                Timestamp.from(eventBucket), provider, eventType, batchId, recipientId,
-                rcpt == null ? null : sha256(Mask.email(rcpt)),
-                msgId, intOrNull(ev.get("status")), reason, toJson(ev));
-        }
+        // ① 先落库（幂等去重）。去重键是 (provider, provider_msg_id, event_type)——
+        // 不含 event_time（评审 I-1）：服务商重推同一事件时时间戳可能落在不同分钟，
+        // 带上时间戳就会各存一条、重复累加 bounce_cnt。event_time 退化为数据列。
+        int inserted = jdbc.update(
+            "INSERT INTO mail_provider_event (event_time, provider, event_type, batch_id, recipient_id, " +
+            "email_hash, provider_msg_id, status_code, reason, raw_payload) " +
+            "VALUES (?,?,?,?,?,?,?,?,?,?::jsonb) " +
+            "ON CONFLICT (provider, provider_msg_id, event_type) " +
+            "WHERE provider_msg_id IS NOT NULL DO NOTHING",
+            Timestamp.from(eventTime), provider, eventType, batchId, recipientId,
+            rcpt == null ? null : sha256(Mask.email(rcpt)),
+            msgId, intOrNull(ev.get("status")), reason, toJson(ev));
 
-        if (inserted == 0 && msgId != null) {
+        if (inserted == 0) {
             // 重复推送：已经处理过，直接返回，不重复计数
             return true;
         }
@@ -240,29 +263,62 @@ public class ProviderCallbackController {
         return null;
     }
 
-    /** 验签：HMAC-SHA256(报文规范串, secret) 与请求头比对（常量时间） */
-    private boolean verifySignature(Map<String, Object> body, String signature) {
-        if (signature == null || signature.isBlank()) return false;
-        String canonical = body == null ? "" : body.entrySet().stream()
-                .filter(e -> e.getValue() != null)
-                .sorted(Map.Entry.comparingByKey())
-                .map(e -> e.getKey() + "=" + e.getValue())
-                .reduce((a, b) -> a + "&" + b).orElse("");
+    /**
+     * 计算签名（对外契约的参照实现，测试与联调脚本都用它）。
+     *
+     * @return Base64(HMAC-SHA256(secret, rawBody))；secret 为空时返回 null
+     */
+    public static String computeSignature(String secret, String rawBody) {
+        if (secret == null || secret.trim().isEmpty()) return null;
         try {
             javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
             mac.init(new javax.crypto.spec.SecretKeySpec(
-                    callbackSecret.getBytes(java.nio.charset.StandardCharsets.UTF_8), "HmacSHA256"));
-            byte[] out = mac.doFinal(canonical.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            String expected = Base64.getEncoder().encodeToString(out);
-            if (expected.length() != signature.length()) return false;
-            int diff = 0;
-            for (int i = 0; i < expected.length(); i++) {
-                diff |= expected.charAt(i) ^ signature.charAt(i);
-            }
-            return diff == 0;
+                    secret.trim().getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] out = mac.doFinal((rawBody == null ? "" : rawBody).getBytes(StandardCharsets.UTF_8));
+            return Base64.getEncoder().encodeToString(out);
         } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 同 {@link #computeSignature} 的 hex 形式（部分服务商只提供 hex） */
+    public static String computeSignatureHex(String secret, String rawBody) {
+        if (secret == null || secret.trim().isEmpty()) return null;
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(
+                    secret.trim().getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] out = mac.doFinal((rawBody == null ? "" : rawBody).getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : out) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * 验签：对**原始请求体**做 HMAC-SHA256，与请求头比对（常量时间）。
+     * 接受 Base64 与小写 hex 两种编码。
+     */
+    boolean verifySignature(String rawBody, String signature) {
+        if (callbackSecret.isEmpty()) return false;              // fail-closed
+        if (signature == null || signature.isBlank()) return false;
+        String given = signature.trim();
+        String b64 = computeSignature(callbackSecret, rawBody);
+        String hex = computeSignatureHex(callbackSecret, rawBody);
+        return constantTimeEquals(b64, given) || constantTimeEquals(hex, given);
+    }
+
+    private static boolean constantTimeEquals(String expected, String given) {
+        if (expected == null || given == null) return false;
+        // 长度不同直接返回 false；长度相同走常量时间比较，避免时序侧信道
+        if (!MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8),
+                given.getBytes(StandardCharsets.UTF_8))) {
             return false;
         }
+        return true;
     }
 
     private static Instant parseTime(String s) {
@@ -286,21 +342,23 @@ public class ProviderCallbackController {
     }
 
     /**
-     * 事件时间去重归一：截断到分钟。
+     * 事件时间保留原值（不再截断到分钟）。
      *
-     * 为什么必须截断：服务商重推时 endTime 可能带毫秒抖动（05:41:00 vs 05:41:00.312），
-     * 唯一索引 (provider, msg_id, event_type, event_time) 就会各存一条，去重失效。
-     * 截断到分钟意味着同一封在同一分钟内同类事件只记一次——对账足够，且不会误合并跨分钟的
-     * 真实重复事件（软退信重试成功/失败会出现跨分钟，那种情况本就该分别记）。
+     * 历史实现把 event_time 截断到分钟并纳入唯一键，用来抵消服务商重推的毫秒抖动。
+     * 评审 I-1 之后去重键改成 (provider, provider_msg_id, event_type)，
+     * event_time 只是数据列，截断反而丢失真实事件时间（对账时看不出准确时刻），因此保留原值。
+     *
+     * @deprecated 去重不再依赖时间，保留方法仅为兼容已有单测
      */
+    @Deprecated
     static Instant dedupBucket(Instant t) {
         return t.truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
     }
 
     private static String sha256(String s) {
         try {
-            var md = java.security.MessageDigest.getInstance("SHA-256");
-            byte[] d = md.digest(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var md = MessageDigest.getInstance("SHA-256");
+            byte[] d = md.digest(s.getBytes(StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder();
             for (byte b : d) sb.append(String.format("%02x", b));
             return sb.toString();

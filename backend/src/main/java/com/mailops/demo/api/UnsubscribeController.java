@@ -106,16 +106,10 @@ public class UnsubscribeController {
         }
         String mailLine = maskedEmail == null ? "" :
                 "<p class=\"mail\">邮箱：" + escape(maskedEmail) + "</p>";
-        String auto = (u != null && b != null && token != null && !message.contains("已完成"))
-                ? """
-                  <script>
-                  fetch('/api/unsubscribe', {method:'POST', headers:{'Content-Type':'application/json'},
-                    body: JSON.stringify({u:%d, b:%d, token:%s})})
-                    .then(function(){ document.getElementById('done').style.display='block';
-                                      document.getElementById('form').style.display='none'; });
-                  </script>
-                  """.formatted(u, b, jsonStr(token))
-                : "";
+        // 评审 I-4（M7-AC1）：**不再注入自动提交脚本**。
+        // 旧实现页面里带 fetch(POST) 脚本，浏览器一打开（包括被预览爬虫/邮箱扫描器抓取）
+        // 就完成退订，用户没有"二次确认"的机会。现在只保留显式按钮 + 表单提交。
+        String auto = "";
 
         return """
             <!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">

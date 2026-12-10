@@ -45,7 +45,7 @@ mailops/
 
 ### 2. 初始化数据库
 
-**二期必须跑四个 SQL，顺序不能变**（`schema.sql` 只建一期表，不跑后面三个会登录失败）：
+**二期必须跑五个 SQL，顺序不能变**（`schema.sql` 只建一期表，不跑后面四个会登录失败或并发提交 500）：
 
 ```bash
 createdb -U mailops mailops
@@ -55,9 +55,14 @@ psql -U mailops -d mailops -f backend/sql/schema.sql
 psql -U mailops -d mailops -f backend/sql/migration/002_phase2.sql
 psql -U mailops -d mailops -f backend/sql/migration/003_auth_seed.sql
 psql -U mailops -d mailops -f backend/sql/migration/004_provider_dedup.sql
+psql -U mailops -d mailops -f backend/sql/migration/005_phase2_sched_idem.sql
 ```
 
-四个脚本都幂等，可重复执行。**但 `003_auth_seed.sql` 会把三个初始账号的口令重置回初始值**，改过口令后不要再跑它。
+五个脚本都幂等，可重复执行。**但 `003_auth_seed.sql` 会把三个初始账号的口令重置回初始值**，改过口令后不要再跑它。
+
+`005_phase2_sched_idem.sql` 建 `mail_batch_no_seq`（批次号原子分配）与 `mail_submit_idem`（提交幂等），给 `mail_batch` 加 `build_started_at` / `build_attempts`（僵尸兜底），建定时扫描索引 `idx_batch_schedule_due`，并把回执去重键换成 `uq_provider_event_dedup_v2`（去掉 `event_time`，避免服务商重推跨分钟事件重复计数；换键前会先删历史重复行）。**漏跑 005 的症状**：服务能起能登录，但并发提交撞批次号唯一键报 500，构建卡住后没有兜底列，回执仍会重复累加。
+
+跑完自检：`select count(*) from pg_tables where schemaname='public'` 期望 **21**。
 
 初始账号见运维手册 5.2：`admin` / `Admin@12345`、`operator` / `Operator@12345`、`viewer` / `Viewer@12345`。上线前必须改。
 
@@ -103,10 +108,10 @@ export MAIL_ALLOW_DEMO_SOURCE=true
 ### 5. 验证
 
 ```bash
-# 后端单元测试（35 个用例）
+# 后端单元测试（48 个用例）
 cd backend && mvn -B test
 
-# 全链路验证（13 组、165 项断言，需后端与数据库已启动）
+# 全链路验证（17 组、218 项断言，需后端与数据库已启动）
 cd backend && ./verify.sh
 # 只跑某一组： ./verify.sh -k auth
 
@@ -114,9 +119,15 @@ cd backend && ./verify.sh
 cd frontend && npm run build
 ```
 
-`verify.sh` 实测输出 **通过 165 / 失败 0 / 跳过 0**（RC=0），覆盖鉴权、渲染器、人数统计、端到端群发、限速、回执回调、退订闭环、失败重试、幂等并发。
+`verify.sh` 实测输出 **通过 218 / 失败 0 / 跳过 0**（RC=0），覆盖鉴权、渲染器、人数统计、端到端群发、限速、回执回调、退订闭环、失败重试、幂等并发，以及第 14 组「评审整改专项」的 B-3/B-4/B-5/B-6。
 
-**但它测不出运维手册缺陷 9**（提交批次时的构建事务竞态）：该脚本每次提交间隔较长，正好躲开了那个时序窗口。验证缺陷 9 要连续快速提交多批，见开发交接说明第 7 节。
+> **注意 B-5 段断言存在时序敏感**：同一小时内另一次独占运行出现 `通过 216 失败 2`，两项失败都在 B-5 段（`B-5 造出到点定时批次` 期望 `scheduled` 实际 `sent`、`B-5 推进后 build_status 已脱离 pending` 期望 `1` 实际 `0`）。原因是该断言先用 `now` 建批、再把库里的 `scheduled_at` 改成 2 分钟前，若调度器恰好在断言查询前把它推进完（mock 通道 2 人 3 秒发完），期望值就落空。**看到 B-5 段零星失败时先重跑确认，不要当成产品回归**；这条已记为验证脚本缺陷（运维手册 8.8）。
+
+单测实测（`target/surefire-reports/`）：`Phase2ReviewFixesTest` 13 + `MailSenderTest` 5 + `MailRendererImplTest` 11 + `CoreLogicTest` 19 = **48 全绿**。
+
+**`verify.sh` 必须独占跑**：它会 `DROP TABLE` 重建演示表、`pkill` 旧进程、占用 8091/8092。脚本自带 `flock`，第二个实例会 `exit 2`；同时开着演示实例读写同库也会互相污染。详见运维手册 8.8。
+
+> 早期版本这里写着「脚本测不出构建事务竞态（缺陷 9）」——**该缺陷已修复**，第 5c 组（`./verify.sh -k 竞态`，连提 8 次）与第 14 组 B-4 段现在直接覆盖它。
 
 ### 6. 打包（前端内嵌进 jar）
 
@@ -168,30 +179,35 @@ bash scripts/build-frontend.sh --verify-jar
 
 ## 当前状态（二期）
 
-已完成并实测通过：
+**当前状态（二期，二审修复后）**：
 
 - 登录鉴权与三角色权限（admin / operator / viewer），越权 403
-- 7 类内容模块编排 + 单一渲染源 + 实时预览
-- 真实人数统计（`count(*)`，与最终发送行数一致，不用比例估算）
+- 7 类内容模块编排 + 单一渲染源 + 实时预览；邮件 HTML 链接协议白名单（B-3）
+- 真实人数统计（`count(*)`，与最终发送行数一致，不用比例估算）；退订/内部账号**强制排除**（B-6）
+- 定时发送（`ScheduleDispatcher`，到点自动推进，B-5）；立即发送同样可用
 - 分批限速（1000/3000/5000/10000 封每小时，预约式 pacing）
-- 逐条明细、失败原因分布、只重投失败项
+- 逐条明细、失败原因分布、只重投失败项；**构建失败可手动重建**（B-4）
+- 提交幂等键（B-8）+ 批次号原子分配（B-7），20 并发提交全部成功
+- 服务商回执 HMAC 验签、未配置密钥一律 401（B-1）；退订密钥无默认值（B-2）
 - SMTP / DirectMail 双通道，凭据缺失时降级模拟并显式标注
 - 备份恢复流程（含 `pg_dump` / `psql` 全流程实测）
 
-**已知缺陷（上生产前必须知道）**：运维手册第 9 节登记 10 条，其中三条最容易踩：
+**仍未修复（详见运维手册 9.1 / 开发交接说明 6.10）**：
 
-1. **构建任务在事务提交前就交给后台线程**，导致干净库上提交 6 批里随机 1–3 批 `build_status=failed`（外键冲突）。运营会看到"提交成功但批次失败"。
-2. **定时发送不会自动开始**：全项目没有 `@Scheduled`，`scheduled` 批次永远停在待发送。当前只能用"立即发送"。
-3. **超过 5 万人的批次无法提交**：后端要求 `confirmed=true`，前端从不发这个字段。
-
-其余：发送中改速率无接口、排除规则"硬性规则"文案与实现相反（合规风险）、`deploy.sh` 不认 Alinux 且不跑二期迁移、分区不自动预建、多实例抢明细。
+| # | 缺陷 | 影响 |
+|---|---|---|
+| 1 | 发送中改速率无接口（`RateGate.updateRate` 无调用方） | 页面提示是空头承诺，速率只能提交时定 |
+| 2 | `deploy.sh` 不认 Alinux 发行版（`ID=alinux` 直接 die） | 本机无法用一键脚本，按运维手册 3.1 手工部署 |
+| 3 | `deploy.sh` 不执行 002/003/004/**005** 迁移 | 脚本部署得到「看起来起来了、实际全坏」的实例 |
+| 4 | 分区不自动预建（`partition.auto-create` 是空开关） | 跨月未手工建分区时提交被拒（`M9-AC2`） |
+| 5 | 多实例抢同一批明细 | 只支持单实例部署；扩容须拆 worker |
 
 **尚未落地**：
 
 - 自动建分区（需人工按月补，否则跨月后提交被拒）
 - 监控指标与告警（无 Prometheus 端点，靠每日巡检 SQL）
 - 20 万量级压测、邮件客户端真机兼容验证
-- 前端组件测试（当前仅后端 35 个单测，无 HTTP 层与前端测试）
+- 前端组件测试（当前后端 48 个单测全绿 + `verify.sh` 218 项全链路；**无 HTTP 层单测、无前端测试**，前端行为需手工验证）
 
 ## 文档
 

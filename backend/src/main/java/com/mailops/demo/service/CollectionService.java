@@ -57,8 +57,7 @@ public class CollectionService {
      * @return 真实明细行数
      */
     public long build(long batchId, List<String> segments, List<Map<String, Object>> pickedUsers,
-                      boolean excludeUnsubscribed, boolean excludeInternal, boolean excludeRecent7d,
-                      int sliceSize) {
+                      boolean excludeRecent7d, int sliceSize) {
         // M2-AC7：未显式开启演示数据源 → 422，不产生批次
         demoPolicy.assertAllowed("提交群发");
         List<String> segs = segments == null ? List.of() : segments;
@@ -78,21 +77,20 @@ public class CollectionService {
             if (cond != null) ors.add("(" + cond + ")");
         }
 
-        // 单人条件（并集，按 id+email 双重校验；不存在的用户自然不匹配）
+        // 单人条件（并集）：**只按 id 匹配**，邮箱一律从数据源取真值。
+        // 为什么不用 id+email 双条件：详情/复用接口返回的 picked_users 已脱敏（P3-1），
+        // 拿脱敏邮箱回提交会匹配不上，导致"单独添加的人悄悄消失"。
         for (Map<String, Object> p : picked) {
             Object id = p.get("id");
-            Object email = p.get("email");
-            if (id == null || email == null) continue;
+            if (id == null) continue;
             long uid;
             try {
                 uid = Long.parseLong(id.toString().trim());
             } catch (NumberFormatException e) {
                 continue;
             }
-            if (email.toString().isBlank()) continue;
-            ors.add("(u.id = ? AND u.email = ?)");
+            ors.add("(u.id = ?)");
             args.add(uid);
-            args.add(email.toString().trim());
         }
         if (ors.isEmpty()) {
             throw ApiException.invalid(List.of("所选分类下没有可投递用户"));
@@ -101,7 +99,7 @@ public class CollectionService {
         StringBuilder sql = new StringBuilder();
         sql.append("INSERT INTO mail_recipient (created_month, batch_id, user_id, email, status) ");
         sql.append("SELECT ?::date, ?, u.id, u.email, 'pending' FROM ").append(DATA_SOURCE).append(" u ");
-        sql.append("WHERE ").append(whereClause(ors, picked, excludeUnsubscribed, excludeInternal, excludeRecent7d));
+        sql.append("WHERE ").append(whereClause(ors, picked, excludeRecent7d));
         sql.append(" ON CONFLICT (batch_id, user_id, created_month) DO NOTHING");
 
         List<Object> full = new ArrayList<>();
@@ -225,7 +223,7 @@ public class CollectionService {
      * 供"提交前二次确认"与前端人数展示使用，误差 0 行。
      */
     public long estimate(List<String> segments, List<Map<String, Object>> pickedUsers,
-                         boolean excludeUnsubscribed, boolean excludeInternal, boolean excludeRecent7d) {
+                         boolean excludeRecent7d) {
         // M2-AC7：估算与提交同口径，未开启演示数据源同样拒绝（否则前端能算出人数却提交失败，口径割裂）
         demoPolicy.assertAllowed("人数估算");
         List<String> segs = segments == null ? List.of() : segments;
@@ -240,34 +238,42 @@ public class CollectionService {
         }
         for (Map<String, Object> p : picked) {
             Object id = p.get("id");
-            Object email = p.get("email");
-            if (id == null || email == null) continue;
+            if (id == null) continue;
             long uid;
             try {
                 uid = Long.parseLong(id.toString().trim());
             } catch (NumberFormatException e) {
                 continue;
             }
-            if (email.toString().isBlank()) continue;
-            ors.add("(u.id = ? AND u.email = ?)");
+            ors.add("(u.id = ?)");
             args.add(uid);
-            args.add(email.toString().trim());
         }
         if (ors.isEmpty()) return 0;
 
         String sql = "SELECT count(*) FROM " + DATA_SOURCE + " u WHERE "
-                + whereClause(ors, picked, excludeUnsubscribed, excludeInternal, excludeRecent7d);
+                + whereClause(ors, picked, excludeRecent7d);
         Long n = jdbc.queryForObject(sql, Long.class, args.toArray());
         return n == null ? 0 : n;
     }
 
-    /** 圈选 WHERE 子句（含排除条件）。build 与 estimate 共用，保证口径一致 */
+    /**
+     * 圈选 WHERE 子句（含排除条件）。build 与 estimate 共用，保证口径一致。
+     *
+     * **合规红线（评审 B-6 / M2-AC4 / M7-3）**：已退订用户与内部账号是**强制排除**，
+     * 不受请求体 excludeRules 影响——前端勾选框可以被取消，但后端不接受这个开关。
+     * 需求 135 行明确"页面不提供绕过退订的开关"，因此这里无条件追加两条条件。
+     * 只有 excludeRecent7d（近 7 天已收）是真正的可选优化项。
+     *
+     * 第二个防线在 {@link com.mailops.demo.service.SendExecutor#execute}：发送前再查一次
+     * 退订/内部标记，防止"提交后被退订"的用户仍然被投递。
+     */
     private String whereClause(List<String> ors, List<Map<String, Object>> picked,
-                               boolean excludeUnsubscribed, boolean excludeInternal, boolean excludeRecent7d) {
+                               boolean excludeRecent7d) {
         StringBuilder sql = new StringBuilder();
         sql.append("(").append(String.join(" OR ", ors)).append(")");
-        if (excludeUnsubscribed) sql.append(" AND u.unsubscribed = FALSE");
-        if (excludeInternal) sql.append(" AND u.is_internal = FALSE");
+        // 强制排除，不看请求参数
+        sql.append(" AND u.unsubscribed = FALSE");
+        sql.append(" AND u.is_internal = FALSE");
         if (excludeRecent7d) {
             // 单人添加优先于"近7天已收"（M2-4 口径）：单人命中的人不被 recent7d 排除
             String pickedIds = pickedIdsSql(picked);

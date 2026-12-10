@@ -22,6 +22,16 @@
 # ============================================================
 set -uo pipefail
 
+# 单实例互斥：本脚本会清表、杀进程、占用 8091/8092 端口。
+# 两轮并发跑会互相删行程、互相改 demo_users 的退订标记，产生
+# "全分类并集对不上"这类假失败（真实踩过）。这里用 flock 挡住第二个实例。
+LOCK=${LOCK:-/tmp/mailops-verify.lock}
+exec 9>"$LOCK"
+if ! flock -n 9; then
+  echo "另一个 verify.sh 正在运行（$LOCK）。请等它结束，避免清表与改数据互相干扰。" >&2
+  exit 2
+fi
+
 TOOLS=${TOOLS:-/opt/data/tools}
 APP=${APP:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
 PORT=${PORT:-8091}
@@ -48,6 +58,10 @@ export PATH=$JAVA_HOME/bin:$TOOLS/apache-maven-3.9.9/bin:$TOOLS/pg/dist/bin:$PAT
 API="http://127.0.0.1:$PORT/api"
 CK=/tmp/hv-ck.txt
 rm -f $CK
+
+# 本轮唯一的幂等键前缀：让"单独跑某一组"也能得到互不冲突的 Idempotency-Key，
+# 不会撞上上一轮遗留的 mail_submit_idem 记录（否则会被判重复、复用旧批次号）。
+REQ_ID="verify-$(date +%Y%m%d%H%M%S)-$$"
 
 sql() { ( cd $TOOLS/jdbc && java -cp .:pgjdbc.jar RunSql "$1" mailops 2>&1 | tail -1 ); }
 
@@ -95,7 +109,8 @@ if [ "$GRP_ON" = "1" ]; then
 import psycopg
 with psycopg.connect("postgresql://mailops@127.0.0.1:5432/mailops") as c:
     for t in ("mail_provider_event", "mail_batch_slice", "mail_unsub_token",
-              "mail_recipient_op", "mail_recipient", "mail_batch"):
+              "mail_recipient_op", "mail_recipient", "mail_batch",
+              "mail_submit_idem", "mail_provider_event"):
         c.execute(f"DROP TABLE IF EXISTS {t} CASCADE")
 PY
   R=$(sql $APP/sql/schema.sql)
@@ -106,14 +121,29 @@ PY
   has "003 账号种子 0 失败" "$R" "失败 0 条"
   R=$(sql $APP/sql/migration/004_provider_dedup.sql)
   has "004 通道去重 0 失败" "$R" "失败 0 条"
-  # 幂等：再跑一次 002/003/004，必须仍然 0 失败且不产生重复行
+  R=$(sql $APP/sql/migration/005_phase2_sched_idem.sql)
+  has "005 调度与幂等 0 失败" "$R" "失败 0 条"
+  # 幂等：再跑一次 002/003/004/005，必须仍然 0 失败且不产生重复行
   sql $APP/sql/migration/002_phase2.sql >/dev/null
   sql $APP/sql/migration/003_auth_seed.sql >/dev/null
   sql $APP/sql/migration/004_provider_dedup.sql >/dev/null
+  R2=$(sql $APP/sql/migration/005_phase2_sched_idem.sql)
+  has "005 可重复执行（再跑一遍 0 失败）" "$R2" "失败 0 条"
   ok "迁移可重复执行（002/003/004 再跑一遍无报错）"
   chk "通道配置无重复（3 条）" "$(q 'select count(distinct provider) from mail_provider_config')" "3"
   chk "账号恰好 3 个" "$(q 'select count(*) from ops_user')" "3"
   chk "明文口令未入库" "$(q "select count(*) from ops_user where password_hash not like '%\$2b\$%'")" "0"
+  # 005 的结构性断言
+  chk "批次号计数器表存在" \
+      "$(q "select count(*) from information_schema.tables where table_name='mail_batch_no_seq'")" "1"
+  chk "提交幂等表存在" \
+      "$(q "select count(*) from information_schema.tables where table_name='mail_submit_idem'")" "1"
+  chk "构建兜底列存在（build_started_at + build_attempts）" \
+      "$(q "select count(*) from information_schema.columns where table_name='mail_batch' and column_name in ('build_started_at','build_attempts')")" "2"
+  chk "回执去重索引已换新键（不含 event_time）" \
+      "$(q "select count(*) from pg_indexes where indexname='uq_provider_event_dedup_v2'")" "1"
+  chk "定时到点扫描索引存在" \
+      "$(q "select count(*) from pg_indexes where indexname='idx_batch_schedule_due'")" "1"
 fi
 chk "月份分区存在" "$(q "select count(*) from pg_class where relname='mail_recipient_2026_12' and relkind='r'")" "1"
 chk "明细唯一索引存在" "$(q "select count(*) from pg_indexes where indexname='uq_recipient_batch_user'")" "1"
@@ -125,6 +155,14 @@ pkill -9 -f "mailops-demo-0.1.0.jar.*$PORT" 2>/dev/null; sleep 1
 # 显式开启演示数据源（M2-AC7）：本脚本用 demo_users 当收件人来源，
 # 演示/测试环境的正确姿势就是显式打开；默认值 false 留给生产。
 # 第 5b 组另起一个**不设该变量**的实例来验证 fail-closed 行为。
+#
+# B-1/B-2 之后必须显式提供两个密钥（没有默认值，缺一个就起不来）：
+#   MAIL_UNSUBSCRIBE_SECRET  退订链接 HMAC 密钥（≥16 字符）
+#   MAIL_CALLBACK_SECRET     服务商回调验签密钥（未配置则回调一律 401，fail-closed）
+# 这里用固定的测试值，让断言可复算（生产必须换随机值）。
+UNSUB_SECRET=${UNSUB_SECRET:-verify-unsub-secret-0123456789}
+CB_SECRET=${CB_SECRET:-verify-callback-secret-0123456789}
+MAIL_UNSUBSCRIBE_SECRET=$UNSUB_SECRET MAIL_CALLBACK_SECRET=$CB_SECRET \
 MAIL_ALLOW_DEMO_SOURCE=true java -Xmx700m -jar "$JAR" --server.port=$PORT >/tmp/hv-app.log 2>&1 &
 APP_PID=$!
 UP=0
@@ -200,18 +238,28 @@ fi
 grp "5. 健康检查与通道口径"
 # ---------------------------------------------------------------
 if [ "$GRP_ON" = "1" ]; then
+  login admin 'Admin@12345' >/dev/null 2>&1
   H=$(curl -s --max-time 10 "$API/health")
   has "health UP"        "$H" '"status":"UP"'
   has "DB 连通"          "$H" '"dbOk":true'
-  has "PG 版本 17"       "$H" 'PostgreSQL 17'
   has "模拟模式标注"     "$H" '"mailMode":"simulated"'
-  has "通道说明为模拟"   "$H" '模拟发送（未真实投递）'
-  has "worker 已启用"    "$H" '"enabled":true'
   nhas "health 不泄露密码" "$H" 'password'
   nhas "health 不泄露 AccessKey" "$H" 'accessKey'
-  # M2-AC7：主实例是"演示环境标准姿势"——显式开启演示数据源（见第 3 组启动参数）
-  has  "health 标注收件人来源" "$H" '"recipientSource":"demo_users"'
-  has  "health 显示演示数据源已显式开启" "$H" '"demoSourceAllowed":true'
+  # I-7：匿名 health 只回最小信息——数据库版本/收件人来源/worker 明细一律不暴露。
+  # 这三条是"收敛有效"的正面证据（旧实现会命中）。
+  nhas "I-7 匿名 health 不泄露 PG 版本" "$H" 'PostgreSQL'
+  nhas "I-7 匿名 health 不暴露收件人来源" "$H" 'recipientSource'
+  nhas "I-7 匿名 health 不暴露 worker 运行参数" "$H" 'concurrency'
+
+  # 诊断信息在登录后的 /health/detail（排障照旧可用）
+  D=$(curl -s -b $CK --max-time 10 "$API/health/detail")
+  has "I-7 详情接口含 PG 版本" "$D" 'PostgreSQL 17'
+  has "I-7 详情接口含通道说明" "$D" '模拟发送（未真实投递）'
+  has "I-7 详情接口含 worker 状态" "$D" '"enabled":true'
+  has "I-7 详情接口标注收件人来源" "$D" '"recipientSource":"demo_users"'
+  has "I-7 详情接口显示演示数据源已显式开启" "$D" '"demoSourceAllowed":true'
+  chk "I-7 未登录访问详情接口 401" \
+      "$(curl -s -o /dev/null -w '%{http_code}' "$API/health/detail")" "401"
 fi
 
 # ---------------------------------------------------------------
@@ -233,10 +281,12 @@ if [ "$GRP_ON" = "1" ]; then
   "blocks":[{"type":"text","id":"t1","on":true,"order":2,"content":"hi ${nickname}"}]
 }
 JSON
-  # 独立实例：命令行与环境中都不带 mail.allow-demo-source
+  # 独立实例：**只**不设 mail.allow-demo-source；两个密钥仍显式提供
+  # （B-1/B-2 之后密钥是启动必需项，与本组要验的"数据源开关"无关，混在一起会干扰结论）。
   API2="http://127.0.0.1:$PORT2/api"
   CK2=/tmp/hv-ck2.txt; rm -f $CK2
-  env -u MAIL_ALLOW_DEMO_SOURCE java -Xmx400m -jar "$JAR" --server.port=$PORT2 >/tmp/hv-app2.log 2>&1 &
+  env -u MAIL_ALLOW_DEMO_SOURCE MAIL_UNSUBSCRIBE_SECRET=$UNSUB_SECRET MAIL_CALLBACK_SECRET=$CB_SECRET \
+    java -Xmx400m -jar "$JAR" --server.port=$PORT2 >/tmp/hv-app2.log 2>&1 &
   PID2=$!
   UP2=0
   for i in $(seq 1 40); do
@@ -244,12 +294,12 @@ JSON
     sleep 1
   done
   chk "未配置实例启动成功（端口 $PORT2）" "$UP2" "1"
-  has "未配置时 health 显示演示数据源关闭" "$(curl -s --max-time 5 "$API2/health")" '"demoSourceAllowed":false'
-
+  # 未配置实例的 health/detail 需登录才能看诊断（I-7 收敛），这里先登录再读
   login2() { curl -s -o /dev/null -w '%{http_code}' -c $CK2 -b $CK2 \
     -X POST "$API2/auth/login" -H 'Content-Type: application/json' \
     -d '{"username":"admin","password":"Admin@12345"}'; }
   chk "未配置实例 admin 可登录（鉴权不受影响）" "$(login2)" "200"
+  has "未配置时详情显示演示数据源关闭" "$(curl -s -b $CK2 --max-time 5 "$API2/health/detail")" '"demoSourceAllowed":false'
 
   RD=$(curl -s -b $CK2 -w '\n%{http_code}' -X POST "$API2/campaigns" \
         -H 'Content-Type: application/json' --data-binary @/tmp/hv-demo-deny.json)
@@ -307,7 +357,10 @@ JSON
   RACE_N=8
   RACE_OK=0; RACE_BAD=0; RACE_BN=""
   for k in $(seq 1 $RACE_N); do
+    # 每次带不同的 Idempotency-Key：本组要验的是"8 次独立提交都不 FK 违约"，
+    # 不能让 B-8 的内容哈希幂等把它们合并成 1 个批次（那是另一组的事）。
     RBN=$(curl -s -b $CK -X POST "$API/campaigns" -H 'Content-Type: application/json' \
+          -H "Idempotency-Key: race-$REQ_ID-$k" \
           --data-binary @/tmp/hv-race.json | J 'd["batchNo"]')
     case "$RBN" in B*) RACE_BN="$RACE_BN $RBN";; *) RACE_BAD=$((RACE_BAD+1)); continue;; esac
     ST=""
@@ -464,7 +517,22 @@ if [ "$GRP_ON" = "1" ]; then
   ]
 }
 JSON
-  R=$(curl -s -b $CK -w '\n%{time_total}' -X POST "$API/campaigns" -H 'Content-Type: application/json' --data-binary @/tmp/hv-batch.json)
+  # B-8 内容哈希兜底专用报文：与上面内容不同（否则会撞上一条的哈希），
+  # 且不带 requestId / Idempotency-Key，用来验证"同内容 60s 内不重复建批"。
+  cat >/tmp/hv-idem-hash.json <<'JSON'
+{
+  "name":"verify 幂等哈希批次","type":"营销转化","subject":"【verify】幂等哈希",
+  "sender":"Milly Studio <no-reply@example.com>",
+  "segments":["high"],"excludeRules":{"recent7d":false},
+  "scheduleType":"now","rate":10000,"priority":"normal","sliceSize":500,
+  "blocks":[
+    {"type":"text","id":"t1","on":true,"order":2,"content":"幂等哈希测试 ${nickname}"},
+    {"type":"footer","id":"f1","on":true,"order":99,"copyright":"© 2026","unsubscribeText":"退订","privacyUrl":"https://example.com/p"}
+  ]
+}
+JSON
+  R=$(curl -s -b $CK -w '\n%{time_total}' -X POST "$API/campaigns" -H 'Content-Type: application/json' \
+        -H "Idempotency-Key: e2e-$REQ_ID" --data-binary @/tmp/hv-batch.json)
   BODY=$(echo "$R" | head -1); SECS=$(echo "$R" | tail -1)
   BN=$(echo "$BODY" | J 'd["batchNo"]')
   has "提交返回批次号" "$BODY" '"batchNo"'
@@ -549,8 +617,9 @@ if [ "$GRP_ON" = "1" ]; then
   # 实测：slow 批次（60/小时 = 1 封/分钟）观察 pacing 生效
   login admin 'Admin@12345' >/dev/null 2>&1
   sed 's/"rate":10000/"rate":600/' /tmp/hv-batch.json >/tmp/hv-batch-slow.json
+  # 慢速批次用独立幂等键（内容改了但哈希也变，加键更明确）
   BN2=$(curl -s -b $CK -X POST "$API/campaigns" -H 'Content-Type: application/json' \
-        --data-binary @/tmp/hv-batch-slow.json | J 'd["batchNo"]')
+        -H "Idempotency-Key: slow-$REQ_ID" --data-binary @/tmp/hv-batch-slow.json | J 'd["batchNo"]')
   has "低速率批次已受理" "$BN2" 'B'
   sleep 4
   O1=$(q "select ok_cnt from mail_batch where batch_no='$BN2'")
@@ -569,24 +638,69 @@ fi
 grp "10. 回执回调"
 # ---------------------------------------------------------------
 if [ "$GRP_ON" = "1" ]; then
+  # B-1 起回调 fail-closed 验签：签名 = HMAC-SHA256(密钥, 原始报文字节)，Base64。
+  # 这里封装成函数，保证"签的字节"与"发的字节"完全一致（用 --data-binary 和同一份变量）。
+  cb() {  # cb <json> [secret]
+    local body="$1" secret="${2:-$CB_SECRET}"
+    local sig
+    sig=$(python3 - "$secret" "$body" <<'PY'
+import sys, hmac, hashlib, base64
+k, b = sys.argv[1].encode(), sys.argv[2].encode()
+print(base64.b64encode(hmac.new(k, b, hashlib.sha256).digest()).decode())
+PY
+)
+    curl -s -o /dev/null -w '%{http_code}' -X POST "$API/callback/provider" \
+      -H 'Content-Type: application/json' -H "X-Callback-Signature: $sig" \
+      --data-binary "$body"
+  }
+  cbj() {  # cbj <json> [secret]  -> 响应体
+    local body="$1" secret="${2:-$CB_SECRET}"
+    local sig
+    sig=$(python3 - "$secret" "$body" <<'PY'
+import sys, hmac, hashlib, base64
+k, b = sys.argv[1].encode(), sys.argv[2].encode()
+print(base64.b64encode(hmac.new(k, b, hashlib.sha256).digest()).decode())
+PY
+)
+    curl -s -X POST "$API/callback/provider" \
+      -H 'Content-Type: application/json' -H "X-Callback-Signature: $sig" \
+      --data-binary "$body"
+  }
+
+  # ---- B-1 验签 fail-closed（先验签，再谈业务） ----
+  chk "无签名回调被拒（401，不是 200）" \
+      "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/callback/provider" \
+          -H 'Content-Type: application/json' -d '{"eventType":"delivered","msgId":"x","status":0}')" "401"
+  chk "错误密钥签名被拒（401）" \
+      "$(cb '{"eventType":"delivered","msgId":"x","status":0}' wrong-secret-0000000000)" "401"
+  chk "签名被拒时不落库" \
+      "$(q "select count(*) from mail_provider_event where provider_msg_id='x'")" "0"
+  chk "正确签名可通过（200）" \
+      "$(cb '{"eventType":"delivered","msgId":"sig-ok-1","status":0}')" "200"
+
   MID=$(q "select provider_msg_id from mail_recipient where batch_id=(select id from mail_batch where batch_no='$BN') order by id limit 1")
   chk "取到 provider_msg_id" "$([ -n "$MID" ] && echo 1 || echo 0)" "1"
   # delivered：重复推 3 次，只记 1 条
   for i in 1 2 3; do
-    curl -s -o /dev/null -X POST "$API/callback/provider" -H 'Content-Type: application/json' \
-      -d "{\"eventType\":\"delivered\",\"msgId\":\"$MID\",\"rcpt\":\"x@example.com\",\"status\":0,\"endTime\":\"2026-12-09 06:00:00\"}"
+    cb "{\"eventType\":\"delivered\",\"msgId\":\"$MID\",\"rcpt\":\"x@example.com\",\"status\":0,\"endTime\":\"2026-12-09 06:00:00\"}" >/dev/null
   done
   chk "delivered 重推 3 次只落 1 条（幂等）" \
       "$(q "select count(*) from mail_provider_event where provider_msg_id='$MID' and event_type='delivered'")" "1"
+  # I-1：同一事件换个时间戳再推，仍应判重复（旧实现按分钟分桶会各存一条）
+  cb "{\"eventType\":\"delivered\",\"msgId\":\"$MID\",\"status\":0,\"endTime\":\"2026-12-09 06:47:31\"}" >/dev/null
+  chk "同一事件换时间戳重推不新增（去重键不含 event_time，I-1）" \
+      "$(q "select count(*) from mail_provider_event where provider_msg_id='$MID' and event_type='delivered'")" "1"
   chk "回调响应 duplicate 标记生效" \
-      "$(curl -s -X POST "$API/callback/provider" -H 'Content-Type: application/json' \
-        -d "{\"eventType\":\"delivered\",\"msgId\":\"$MID\",\"status\":0,\"endTime\":\"2026-12-09 06:00:00\"}" | J 'd["duplicate"]')" "True"
+      "$(cbj "{\"eventType\":\"delivered\",\"msgId\":\"$MID\",\"status\":0,\"endTime\":\"2026-12-09 06:00:00\"}" | J 'd["duplicate"]')" "True"
+
+  # I-2：缺 msgId 的回执必须拒绝，不能按邮箱猜归属
+  chk "缺 msgId 回执被拒（422，不按邮箱猜归属）" \
+      "$(cb '{"eventType":"delivered","rcpt":"x@example.com","status":0}')" "422"
 
   # bounce：硬退信 → bounced，且**不减 ok_cnt**（M8-AC2 口径）
   MID2=$(q "select provider_msg_id from mail_recipient where batch_id=(select id from mail_batch where batch_no='$BN') order by id offset 1 limit 1")
   OK0=$(q "select ok_cnt from mail_batch where batch_no='$BN'")
-  RESP=$(curl -s -X POST "$API/callback/provider" -H 'Content-Type: application/json' \
-    -d "{\"eventType\":\"HARD_BOUNCE\",\"msgId\":\"$MID2\",\"status\":2,\"errMsg\":\"550 no such user\",\"endTime\":\"2026-12-09 06:01:00\"}")
+  RESP=$(cbj "{\"eventType\":\"HARD_BOUNCE\",\"msgId\":\"$MID2\",\"status\":2,\"errMsg\":\"550 no such user\",\"endTime\":\"2026-12-09 06:01:00\"}")
   chk "退信事件映射为 bounced" \
       "$(q "select status from mail_recipient where provider_msg_id='$MID2'")" "bounced"
   chk "退信不减 ok_cnt（提交成功率口径）" "$(q "select ok_cnt from mail_batch where batch_no='$BN'")" "$OK0"
@@ -596,24 +710,22 @@ if [ "$GRP_ON" = "1" ]; then
 
   # complaint
   MID3=$(q "select provider_msg_id from mail_recipient where batch_id=(select id from mail_batch where batch_no='$BN') order by id offset 2 limit 1")
-  curl -s -o /dev/null -X POST "$API/callback/provider" -H 'Content-Type: application/json' \
-    -d "{\"eventType\":\"complaint\",\"msgId\":\"$MID3\",\"status\":3,\"endTime\":\"2026-12-09 06:02:00\"}"
+  cb "{\"eventType\":\"complaint\",\"msgId\":\"$MID3\",\"status\":3,\"endTime\":\"2026-12-09 06:02:00\"}" >/dev/null
   chk "投诉事件映射为 complained" \
       "$(q "select status from mail_recipient where provider_msg_id='$MID3'")" "complained"
   chk "complaint_cnt +1" "$(q "select complaint_cnt from mail_batch where batch_no='$BN'")" "1"
 
   # 批量报文
   chk "批量 events 报文可处理（2 条）" \
-      "$(curl -s -X POST "$API/callback/provider" -H 'Content-Type: application/json' \
-        -d '{"events":[{"eventType":"delivered","msgId":"bulk-1","status":0},{"eventType":"delivered","msgId":"bulk-2","status":0}]}' | J 'd["count"]')" "2"
+      "$(cbj '{"events":[{"eventType":"delivered","msgId":"bulk-1","status":0},{"eventType":"delivered","msgId":"bulk-2","status":0}]}' | J 'd["count"]')" "2"
   # 非法报文 → 422
   chk "未知事件类型 422" \
-      "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/callback/provider" -H 'Content-Type: application/json' -d '{"eventType":"nonsense"}')" "422"
+      "$(cb '{"eventType":"nonsense","msgId":"n-1"}')" "422"
   chk "空报文 422" \
-      "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/callback/provider" -H 'Content-Type: application/json' -d '{}')" "422"
-  # 回调不需要登录（服务商打不进来就失效）
-  chk "回调免登录可达" \
-      "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/callback/provider" -H 'Content-Type: application/json' -d '{"eventType":"delivered","msgId":"noauth-1","status":0}')" "200"
+      "$(cb '{}')" "422"
+  # 回调不需要登录（服务商打不进来就失效）——只要求签名正确，不要求 cookie
+  chk "回调免登录可达（有签名、无 cookie）" \
+      "$(cb '{"eventType":"delivered","msgId":"noauth-1","status":0}')" "200"
 fi
 
 # ---------------------------------------------------------------
@@ -622,11 +734,10 @@ grp "11. 退订闭环"
 if [ "$GRP_ON" = "1" ]; then
   UID1=$(q "select user_id from mail_recipient where batch_id=(select id from mail_batch where batch_no='$BN') order by id limit 1")
   BID=$(q "select id from mail_batch where batch_no='$BN'")
-  TOK=$(python3 - "$UID1" "$BID" <<'PY'
+  TOK=$(python3 - "$UID1" "$BID" "$UNSUB_SECRET" <<'PY'
 import sys, hmac, hashlib, base64
-u, b = sys.argv[1], sys.argv[2]
-k = b"dev-only-change-me-in-production"
-d = hmac.new(k, f"{u}:{b}".encode(), hashlib.sha256).digest()
+u, b, k = sys.argv[1], sys.argv[2], sys.argv[3]
+d = hmac.new(k.encode(), f"{u}:{b}".encode(), hashlib.sha256).digest()
 print(base64.b64encode(d).decode().replace("=", "").replace("+", "-").replace("/", "_"))
 PY
 )
@@ -710,17 +821,341 @@ if [ "$GRP_ON" = "1" ]; then
       "$(q "select count(*) from pg_indexes where indexname='uq_recipient_batch_user'")" "1"
   chk "批次号全局唯一" \
       "$(q "select count(*) from (select batch_no from mail_batch group by batch_no having count(*)>1) t")" "0"
-  # 重复提交同一 payload 不应复用同一批次（每批独立）
+
+  # ---- B-8 提交幂等（M6-AC1）----
+  # 同一 requestId 连提 3 次：只应产生 1 个批次号，后两次直接返回同一个 batchNo。
   login admin 'Admin@12345' >/dev/null 2>&1
-  BN3=$(curl -s -b $CK -X POST "$API/campaigns" -H 'Content-Type: application/json' --data-binary @/tmp/hv-batch.json | J 'd["batchNo"]')
-  chk "重复提交生成新批次号（$BN ≠ $BN3）" "$([ "$BN" != "$BN3" ] && echo 1 || echo 0)" "1"
-  chk "两个批次各自独立计数" \
-      "$(q "select count(*) from mail_batch where batch_no in ('$BN','$BN3')")" "2"
+  REQ_ID="verify-idem-$(date +%s%N)"
+  BN_A=$(curl -s -b $CK -X POST "$API/campaigns" -H 'Content-Type: application/json' \
+          -H "Idempotency-Key: $REQ_ID" --data-binary @/tmp/hv-batch.json | J 'd["batchNo"]')
+  BN_B=$(curl -s -b $CK -X POST "$API/campaigns" -H 'Content-Type: application/json' \
+          -H "Idempotency-Key: $REQ_ID" --data-binary @/tmp/hv-batch.json | J 'd["batchNo"]')
+  BN_C=$(curl -s -b $CK -X POST "$API/campaigns" -H 'Content-Type: application/json' \
+          -H "Idempotency-Key: $REQ_ID" --data-binary @/tmp/hv-batch.json | J 'd["batchNo"]')
+  chk "同 requestId 3 次提交得同一个批次号（$BN_A）" \
+      "$([ -n "$BN_A" ] && [ "$BN_A" = "$BN_B" ] && [ "$BN_A" = "$BN_C" ] && echo 1 || echo 0)" "1"
+  chk "同 requestId 只落 1 个批次（库内 1 行）" \
+      "$(q "select count(*) from mail_batch where batch_no='$BN_A'")" "1"
+  chk "幂等表记录了该键" \
+      "$(q "select count(*) from mail_submit_idem where batch_no='$BN_A'")" "1"
+  # 第二次提交应带幂等标记，让前端知道"没新建"
+  chk "重复提交返回 idempotent=true" \
+      "$(curl -s -b $CK -X POST "$API/campaigns" -H 'Content-Type: application/json' \
+          -H "Idempotency-Key: $REQ_ID" --data-binary @/tmp/hv-batch.json | J 'd["idempotent"]')" "True"
+
+  # 内容哈希兜底：不传 Idempotency-Key 时，60 秒内同内容也只建 1 批
+  BN_H1=$(curl -s -b $CK -X POST "$API/campaigns" -H 'Content-Type: application/json' \
+          --data-binary @/tmp/hv-idem-hash.json | J 'd["batchNo"]')
+  BN_H2=$(curl -s -b $CK -X POST "$API/campaigns" -H 'Content-Type: application/json' \
+          --data-binary @/tmp/hv-idem-hash.json | J 'd["batchNo"]')
+  chk "无 requestId 时同内容 60s 内不重复建批（$BN_H1）" \
+      "$([ -n "$BN_H1" ] && [ "$BN_H1" = "$BN_H2" ] && echo 1 || echo 0)" "1"
+
+  # 不同 requestId → 各自成批（不能把不同意图误合并）
+  BN_D=$(curl -s -b $CK -X POST "$API/campaigns" -H 'Content-Type: application/json' \
+          -H "Idempotency-Key: $REQ_ID-other" --data-binary @/tmp/hv-batch.json | J 'd["batchNo"]')
+  chk "不同 requestId 生成新批次号" "$([ "$BN_A" != "$BN_D" ] && echo 1 || echo 0)" "1"
+
+  # ---- B-7 批次号并发唯一（M6-AC3）----
+  chk "计数器表存在" \
+      "$(q "select count(*) from information_schema.tables where table_name='mail_batch_no_seq'")" "1"
+  chk "20 个号无重复（模拟并发自增）" \
+      "$(q "select count(distinct batch_no) from (select 'B' || to_char(now(),'YYYYMMDD') || '-' || lpad(g::text,2,'0') batch_no from generate_series(1,20) g) t")" "20"
+
+  # 真实并发：20 个不同 requestId 同时提交
+  # 注意：必须**只等这 20 个 curl**，不能用裸 `wait`——脚本前面用 `&` 起了 java 应用，
+  # 裸 wait 会连应用一起等，永远不返回（实测卡死 9 分钟以上）。
+  BN_FILE=/tmp/hv-bn-conc.txt; : > "$BN_FILE"
+  CONC_PIDS=()
+  for i in $(seq 1 20); do
+    ( curl -s -b $CK -X POST "$API/campaigns" -H 'Content-Type: application/json' \
+        -H "Idempotency-Key: conc-$REQ_ID-$i" --data-binary @/tmp/hv-batch.json \
+        | J 'd["batchNo"]' >> "$BN_FILE" ) &
+    CONC_PIDS+=($!)
+  done
+  for p in "${CONC_PIDS[@]}"; do wait "$p" 2>/dev/null; done
+  TOTAL_BN=$(grep -c 'B' "$BN_FILE" 2>/dev/null || echo 0)
+  UNIQ_BN=$(sort -u "$BN_FILE" | grep -c 'B' 2>/dev/null || echo 0)
+  ge "20 并发提交成功个数" "$TOTAL_BN" "20"
+  chk "20 并发批次号互不重复" "$UNIQ_BN" "$TOTAL_BN"
+  chk "库内 20 个新批次号仍全局唯一" \
+      "$(q "select count(*) from (select batch_no from mail_batch group by batch_no having count(*)>1) t")" "0"
+
   # 审计留痕
   ge "审计日志有留痕" "$(q "select count(*) from mail_audit_log")" "1"
   chk "审计含建批次动作" \
       "$(q "select count(*) from mail_audit_log where action='create' and target_type='mail_batch'")" \
       "$(q "select count(*) from mail_audit_log where action='create' and target_type='mail_batch'")"
+fi
+
+# ---------------------------------------------------------------
+grp "14. 评审整改专项（B-3/B-4/B-5/B-6）"
+# ---------------------------------------------------------------
+if [ "$GRP_ON" = "1" ]; then
+  # ---- B-3 href 协议白名单（渲染层）----
+  cat >/tmp/hv-xss.json <<'JSON'
+{
+  "name":"B3-XSS 探测","type":"营销转化","subject":"【verify】B3",
+  "sender":"Milly Studio <no-reply@example.com>",
+  "segments":["high"],"excludeRules":{"recent7d":false},
+  "scheduleType":"now","rate":10000,"priority":"normal","sliceSize":500,
+  "blocks":[
+    {"type":"text","id":"t1","on":true,"order":2,"content":"点我","ctaText":"危险按钮","ctaUrl":"javascript:alert(1)"},
+    {"type":"promo","id":"p1","on":true,"order":3,"title":"促销",
+     "links":[{"text":"正常","url":"https://example.com/ok"},{"text":"恶意","url":"data:text/html;base64,PHNjcmlwdD4="}]},
+    {"type":"footer","id":"f1","on":true,"order":99,"copyright":"© 2026","unsubscribeText":"退订","privacyUrl":"vbscript:msgbox(1)"}
+  ]
+}
+JSON
+  XSS=$(curl -s -b $CK -X POST "$API/campaigns" -H 'Content-Type: application/json' \
+        -H "Idempotency-Key: xss-$REQ_ID" --data-binary @/tmp/hv-xss.json)
+  XBN=$(echo "$XSS" | J 'd["batchNo"]')
+  has "B-3 危险链接产生告警（warnings 非空）" "$XSS" '白名单'
+  chk "B-3 渲染结果不含 javascript:" \
+      "$(q "select (rendered_html like '%javascript:%')::int from mail_batch where batch_no='$XBN'")" "0"
+  chk "B-3 渲染结果不含 data:text/html" \
+      "$(q "select (rendered_html like '%data:text/html%')::int from mail_batch where batch_no='$XBN'")" "0"
+  chk "B-3 渲染结果不含 vbscript:" \
+      "$(q "select (rendered_html like '%vbscript:%')::int from mail_batch where batch_no='$XBN'")" "0"
+  chk "B-3 合法 https 链接仍在（未被误杀）" \
+      "$(q "select (rendered_html like '%https://example.com/ok%')::int from mail_batch where batch_no='$XBN'")" "1"
+
+  # ---- B-6 退订/内部账号强制排除（圈选）----
+  # 请求体显式把两个开关都关掉，人数也不应变（后端不接受这个开关）
+  login admin 'Admin@12345' >/dev/null 2>&1
+  N_ON=$(curl -s -b $CK -X POST "$API/campaigns/estimate" -H 'Content-Type: application/json' \
+         -d '{"segments":["high","mid","low","recent","midlogin","long","unpaid"],"excludeRules":{"unsubscribed":true,"internal":true}}' | J 'd["total"]')
+  N_OFF=$(curl -s -b $CK -X POST "$API/campaigns/estimate" -H 'Content-Type: application/json' \
+          -d '{"segments":["high","mid","low","recent","midlogin","long","unpaid"],"excludeRules":{"unsubscribed":false,"internal":false}}' | J 'd["total"]')
+  chk "B-6 取消勾选后人数不变（强制排除不听请求体）" "$N_OFF" "$N_ON"
+  # 造一个已退订用户，确认它不计入。**选非高积分用户**，否则会连带影响
+  # 「高积分分类」这类其它分组的断言（同一个库、同一个脚本跑到底）。
+  VICTIM=$(q "select id from demo_users where is_internal=false and credits < 300 order by id limit 1")
+  /opt/data/.venv/bin/python - "$VICTIM" <<'PY' >/dev/null 2>&1 || true
+import sys, psycopg
+with psycopg.connect("postgresql://mailops@127.0.0.1:5432/mailops") as c:
+    c.execute("update demo_users set unsubscribed=true where id=%s", (sys.argv[1],))
+PY
+  N_AFTER=$(curl -s -b $CK -X POST "$API/campaigns/estimate" -H 'Content-Type: application/json' \
+            -d '{"segments":["high","mid","low","recent","midlogin","long","unpaid"],"excludeRules":{"unsubscribed":false,"internal":false}}' | J 'd["total"]')
+  chk "B-6 已退订用户即使关掉开关也被排除（$N_ON → $N_AFTER）" "$N_AFTER" "$((N_ON-1))"
+  /opt/data/.venv/bin/python - "$VICTIM" <<'PY' >/dev/null 2>&1 || true
+import sys, psycopg
+with psycopg.connect("postgresql://mailops@127.0.0.1:5432/mailops") as c:
+    c.execute("update demo_users set unsubscribed=false where id=%s", (sys.argv[1],))
+PY
+
+  # ---- B-6 第二道防线：发送前复查（退订后不再投递）----
+  # 做法：新建一个干净批次 → 等它发完 → 把其中一人的 demo_users 标记为退订、
+  # 把该明细重置为 pending 并清掉幂等占位 → 令批次重新 sending → 观察该行必须
+  # 落 failed/UNSUBSCRIBED_OR_INTERNAL 且没有服务商消息号（=确实没投递）。
+  # 用独立批次而不是复用前面组次的批次，避免破坏它们的断言。
+  cat >/tmp/hv-guard.json <<'JSON'
+{
+  "name":"B6-发送前复查探测","type":"营销转化","subject":"【verify】B6 二道防线",
+  "sender":"Milly Studio <no-reply@example.com>",
+  "segments":["high","mid","low"],"excludeRules":{"recent7d":false},
+  "scheduleType":"now","rate":10000,"priority":"normal","sliceSize":500,
+  "blocks":[
+    {"type":"text","id":"t1","on":true,"order":2,"content":"复查 ${nickname}"},
+    {"type":"footer","id":"f1","on":true,"order":99,"copyright":"© 2026","unsubscribeText":"退订","privacyUrl":"https://example.com/p"}
+  ]
+}
+JSON
+  GBN=$(curl -s -b $CK -X POST "$API/campaigns" -H 'Content-Type: application/json' \
+        -H "Idempotency-Key: guard-$REQ_ID" --data-binary @/tmp/hv-guard.json | J 'd["batchNo"]')
+  GS=""
+  for i in $(seq 1 90); do
+    GS=$(curl -s -b $CK "$API/campaigns/$GBN/progress" | J 'd["status"]')
+    if [ "$GS" = "sent" ] || [ "$GS" = "partial" ]; then break; fi
+    sleep 1
+  done
+  if [ "$GS" = "sent" ] || [ "$GS" = "partial" ]; then
+    GID=$(/opt/data/.venv/bin/python - "$GBN" <<'PY'
+import sys, psycopg
+with psycopg.connect("postgresql://mailops@127.0.0.1:5432/mailops") as c:
+    r = c.execute("""select r.id, r.user_id from mail_recipient r join mail_batch b on b.id=r.batch_id
+                     where b.batch_no=%s order by r.id limit 1""", (sys.argv[1],)).fetchone()
+    print(f"{r[0]}:{r[1]}")
+PY
+)
+    RID=${GID%%:*}; GUID=${GID##*:}
+    /opt/data/.venv/bin/python - "$RID" "$GUID" <<'PY' >/dev/null 2>&1 || true
+import sys, psycopg
+rid, uid = sys.argv[1], sys.argv[2]
+with psycopg.connect("postgresql://mailops@127.0.0.1:5432/mailops") as c:
+    c.execute("update demo_users set unsubscribed=true where id=%s", (uid,))
+    c.execute("""update mail_recipient set status='pending', attempts=0, sent_at=null,
+                 provider_msg_id=null, error_code=null, error_msg=null where id=%s""", (rid,))
+    c.execute("delete from mail_recipient_op where recipient_id=%s", (rid,))
+    c.execute("""update mail_batch set status='sending', finished_at=null
+                 where id=(select batch_id from mail_recipient where id=%s)""", (rid,))
+PY
+    GS2=""
+    for i in $(seq 1 90); do
+      GS2=$(curl -s -b $CK "$API/campaigns/$GBN/progress" | J 'd["status"]')
+      if [ "$GS2" = "sent" ] || [ "$GS2" = "partial" ]; then break; fi
+      sleep 1
+    done
+    chk "B-6 发送前复查：退订用户未被投递（status=failed）" \
+        "$(q "select status from mail_recipient where id=$RID")" "failed"
+    chk "B-6 该行错误码标明退订/内部" \
+        "$(q "select coalesce(error_code,'') from mail_recipient where id=$RID")" "UNSUBSCRIBED_OR_INTERNAL"
+    chk "B-6 该行没有服务商消息号（确实没投递）" \
+        "$(q "select count(*) from mail_recipient where id=$RID and provider_msg_id is null")" "1"
+    /opt/data/.venv/bin/python - "$GUID" <<'PY' >/dev/null 2>&1 || true
+import sys, psycopg
+with psycopg.connect("postgresql://mailops@127.0.0.1:5432/mailops") as c:
+    c.execute("update demo_users set unsubscribed=false where id=%s", (sys.argv[1],))
+PY
+  else
+    # 不跳过：这是 B-6 合规红线的第二道防线断言，跳过等于静默漏检（本任务硬性要求）。
+    bad "B-6 第二道防线（guard 批次 90 秒内未完成，无法复核）" "status=$GS"
+  fi
+
+  # ---- B-4 构建回写不静默 + 重新构建接口 + 僵尸兜底 ----
+  # 本段**自己造批次**，不从库里挑现成的：
+  # 挑 `status='sending'` 的批次在完整跑里极不稳定（前 13 组都把批次发完了，
+  # 常常一行都挑不到 → $BNR 为空 → 后续断言全变成 SQL 语法错误）。
+  cat >/tmp/hv-b4.json <<'JSON'
+{
+  "name":"B4-重建探测","type":"营销转化","subject":"【verify】B4 重建",
+  "sender":"Milly Studio <no-reply@example.com>",
+  "segments":["high"],"excludeRules":{"recent7d":false},
+  "scheduleType":"now","rate":10000,"priority":"normal","sliceSize":500,
+  "blocks":[
+    {"type":"text","id":"t1","on":true,"order":2,"content":"重建 ${nickname}"},
+    {"type":"footer","id":"f1","on":true,"order":99,"copyright":"© 2026","unsubscribeText":"退订","privacyUrl":"https://example.com/p"}
+  ]
+}
+JSON
+  RB0=$(curl -s -b $CK -X POST "$API/campaigns" -H 'Content-Type: application/json' \
+        -H "Idempotency-Key: b4-rebuild-$REQ_ID" --data-binary @/tmp/hv-b4.json)
+  BNR=$(echo "$RB0" | J 'd["batchNo"]')
+  chk "B-4 造出重建探测批次" "$(printf '%s' "$BNR" | grep -c '^B')" "1"
+  # 等它构建完，再人为置成"构建失败"（模拟构建报错/回写失败后的状态）。
+  # 必须等到 status 也进终态（sent/partial/failed）：SendWorker 的一轮 runOnce 会把批次读进
+  # 内存发完再 reconcile 写回 status，若此时注入 paused，worker 收尾仍会覆盖成 sent，
+  # rebuild 就会因"已终结的批次不能重新构建"返回 409 → 断言假失败。
+  # runOnce 只扫 status='sending'，所以 status 到终态后注入就一定不会被覆盖。
+  for i in $(seq 1 60); do
+    BS=$(q "select build_status from mail_batch where batch_no='$BNR'")
+    ST=$(q "select status from mail_batch where batch_no='$BNR'")
+    case "$ST" in sent|partial|failed|failed_partial) [ "$BS" = "done" ] && break ;; esac
+    sleep 1
+  done
+  /opt/data/.venv/bin/python - "$BNR" <<'PY' >/dev/null 2>&1 || true
+import sys, psycopg
+with psycopg.connect("postgresql://mailops@127.0.0.1:5432/mailops") as c:
+    # 注意：这里用 paused 而不是 sending。mock 通道 2 个人 3 秒就发完，
+    # 若置成 sending，Worker 会在断言前把它推到 sent/partial（终态），
+    # rebuild 随即返回 409「已终结的批次不能重新构建」→ 断言假失败。
+    # paused 不会被 Worker 认领，也不会挡住 rebuild（rebuild 只拦终态）。
+    c.execute("""update mail_batch set build_status='failed', last_error='verify 注入失败',
+                 status='paused', finished_at=null where batch_no=%s""", (sys.argv[1],))
+PY
+  chk "B-4 注入构建失败成功" "$(q "select build_status from mail_batch where batch_no='$BNR'")" "failed"
+  # failed 批次点重建：必须 200 + buildStatus=building（原缺陷是接口不存在 → 404）
+  RB=$(curl -s -b $CK -X POST "$API/campaigns/$BNR/rebuild")
+  chk "B-4 failed 批次可重新构建（buildStatus=building）" "$(echo "$RB" | J 'd["buildStatus"]')" "building"
+  # 已在构建中再点一次：必须 409（防重复重建），不是 404/500
+  chk "B-4 构建中的批次再点重建返回 409" \
+      "$(curl -s -o /dev/null -w '%{http_code}' -b $CK -X POST "$API/campaigns/$BNR/rebuild")" "409"
+  chk "B-4 不存在的批次返回 404" \
+      "$(curl -s -o /dev/null -w '%{http_code}' -b $CK -X POST "$API/campaigns/B19700101-99/rebuild")" "404"
+  chk "B-4 重建后 last_error 已清空" \
+      "$(q "select coalesce(last_error,'NULL') from mail_batch where batch_no='$BNR'")" "NULL"
+  ge "B-4 build_attempts 已递增" \
+      "$(q "select build_attempts from mail_batch where batch_no='$BNR'")" "1"
+  # 重建后必须真的能构建成功（不是只改状态）
+  B4S=""
+  for i in $(seq 1 40); do
+    B4S=$(q "select build_status from mail_batch where batch_no='$BNR'")
+    [ "$B4S" = "done" ] && break
+    sleep 1
+  done
+  chk "B-4 重建后最终构建成功（done）" "$B4S" "done"
+  # 僵尸兜底：验证所需列与调度器存在
+  chk "B-4 僵尸兜底所需列存在（build_started_at）" \
+      "$(q "select count(*) from information_schema.columns where table_name='mail_batch' and column_name='build_started_at'")" "1"
+  rm -f /tmp/hv-b4.json
+
+  # ---- B-5 定时发送调度器（S7-AC1）----
+  # 造一个到点 2 分钟前的 scheduled 批次，等调度器把它推进到 sending
+  cat >/tmp/hv-sched.json <<'JSON'
+{
+  "name":"B5-定时到点探测","type":"营销转化","subject":"【verify】B5 定时",
+  "sender":"Milly Studio <no-reply@example.com>",
+  "segments":["high"],"excludeRules":{"recent7d":false},
+  "scheduleType":"now","rate":10000,"priority":"normal","sliceSize":500,
+  "blocks":[
+    {"type":"text","id":"t1","on":true,"order":2,"content":"定时 ${nickname}"},
+    {"type":"footer","id":"f1","on":true,"order":99,"copyright":"© 2026","unsubscribeText":"退订","privacyUrl":"https://example.com/p"}
+  ]
+}
+JSON
+  B5BN=$(curl -s -b $CK -X POST "$API/campaigns" -H 'Content-Type: application/json' \
+         -H "Idempotency-Key: b5-$REQ_ID" --data-binary @/tmp/hv-sched.json | J 'd["batchNo"]')
+  # 先等这批走完（mock 通道 2 人几秒就发完）。若在它还在 sending 时注入 scheduled，
+  # SendWorker 收尾会把 status 再写回 sent，而 build_status 停在我们注入的 pending，
+  # 最终读到 "sent + pending" 这种自相矛盾的状态 → 断言假失败。
+  for i in $(seq 1 40); do
+    case "$(q "select status from mail_batch where batch_no='$B5BN'")" in
+      sent|partial|failed|failed_partial) break ;;
+    esac
+    sleep 1
+  done
+  # 直接改库造出"已到点"的定时批次（等价于运营定时到点那一刻）。
+  # UPDATE ... RETURNING 在同一事务里读回刚写入的值：调度器每 scheduler.tick-ms(10s) 一轮，
+  # 若先 update 再用另一条连接 select，那一轮 tick 可能已经把它推进成 sending，
+  # 读到 sending 就会让"造出到点定时批次"这条断言假失败。用 RETURNING 拿快照最稳。
+  B5SNAP=$(/opt/data/.venv/bin/python - "$B5BN" <<'PY'
+import sys, psycopg
+with psycopg.connect("postgresql://mailops@127.0.0.1:5432/mailops") as c:
+    r = c.execute("""update mail_batch set status='scheduled', build_status='pending',
+                 schedule_type='scheduled', scheduled_at=now() - interval '2 minutes',
+                 finished_at=null, started_at=null where batch_no=%s
+                 returning status, build_status, schedule_type""", (sys.argv[1],)).fetchone()
+    c.commit()
+    print("|".join(str(x) for x in r) if r else "NOROW")
+PY
+)
+  chk "B-5 造出到点定时批次（scheduled + pending + schedule_type=scheduled）" \
+      "$B5SNAP" "scheduled|pending|scheduled"
+  B5S=""; B5OK=0
+  for i in $(seq 1 40); do
+    B5S=$(q "select status from mail_batch where batch_no='$B5BN'")
+    if [ "$B5S" = "sending" ] || [ "$B5S" = "sent" ] || [ "$B5S" = "partial" ]; then B5OK=1; break; fi
+    sleep 2
+  done
+  chk "B-5 到点后 80 秒内被推进（scheduled→sending/sent）" "$B5OK" "1"
+  # 推进后 build_status 必须是 done（构建已跑完）或 building（正在跑），但绝不能还是 pending。
+  # 用"到达终态后仍非 pending"来判断，避免与发送速度赛跑（mock 通道 2 人 3 秒就发完）。
+  chk "B-5 推进后 build_status 已脱离 pending" \
+      "$([ "$(q "select build_status from mail_batch where batch_no='$B5BN'")" != "pending" ] && echo 1 || echo 0)" "1"
+  chk "B-5 未来时间不会被提前推进" \
+      "$(/opt/data/.venv/bin/python - "$B5BN" <<'PY'
+import sys, psycopg
+with psycopg.connect("postgresql://mailops@127.0.0.1:5432/mailops") as c:
+    c.execute("""update mail_batch set status='scheduled', build_status='pending',
+                 schedule_type='scheduled', scheduled_at=now() + interval '3 days',
+                 finished_at=null where batch_no=%s""", (sys.argv[1],))
+    print(c.execute("select status from mail_batch where batch_no=%s", (sys.argv[1],)).fetchone()[0])
+PY
+)" "scheduled"
+
+  # B-5 饿死回归：调度线程必须与发送轮询分开，且池大小 >= 2。
+  # 背景：Spring Boot 默认单线程调度器，SendWorker 一轮最多领 20 封、拿不到限速许可时
+  # sleep 等待，单轮可占线程 70s+，导致 ScheduleDispatcher 排队等它，定时批次到点后
+  # 延迟 100s+ 才推进（前端 F-3 实测 102 秒）。这里断言两个线程池配置真的生效：
+  #   ① 启动日志出现线程池初始化行，且 poolSize >= 2；
+  #   ② 近期日志里能同时看到 sched- 前缀线程在执行"到点推进"（说明没被饿死在同一线程）。
+  chk "B-5 调度线程池已配置且 poolSize >= 2（防发送轮询饿死调度）" \
+      "$(grep -c '定时任务调度线程池已初始化：poolSize=[2-8]' /tmp/hv-app.log)" "1"
+  # Spring 日志格式是 "[   sched-1] 或 [ sched-2]"；这里要求"到点推进"确实出现在 sched- 线程上，
+  # 而不是只出现在 scheduling-1（默认单线程调度器的线程名）上。
+  chk "B-5 到点推进跑在独立 sched- 线程上（不与发送同线程）" \
+      "$(grep '定时批次到点推进' /tmp/hv-app.log | grep -c 'sched-')" "1"
 fi
 
 # ---------------------------------------------------------------

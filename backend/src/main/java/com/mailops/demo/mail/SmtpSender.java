@@ -114,6 +114,15 @@ public class SmtpSender implements MailSender {
         Throwable root = e;
         while (root.getCause() != null && root.getCause() != root) root = root.getCause();
 
+        // 评审 P2-3（QA）：地址格式非法必须**直接 failed**，不能进退避重试。
+        // 实测 `abc@` 这类地址（缺域名）走 jakarta.mail 时抛出的是
+        // MessagingException("Missing domain")/AddressException，不是 SendFailedException，
+        // 旧实现一律落到兜底的 SMTP_ERROR（可重试）→ 白白占用配额并排 1/5/15 分钟重试。
+        if (isAddressSyntaxError(e) || isAddressSyntaxError(root)) {
+            return SendResult.fatal("INVALID_ADDRESS",
+                    "收件地址格式非法（不可重试）: " + truncate(root.getMessage()));
+        }
+
         if (root instanceof SendFailedException sfe) {
             Address[] invalid = sfe.getInvalidAddresses();
             if (invalid != null && invalid.length > 0) {
@@ -165,6 +174,28 @@ public class SmtpSender implements MailSender {
 
     private static String safeAddr(Address[] addrs) {
         return addrs.length == 0 ? "" : Mask.email(addrs[0].toString());
+    }
+
+    /**
+     * 地址语法错误识别（评审 P2-3）。
+     *
+     * jakarta.mail 对非法地址抛两种异常：
+     * - {@code AddressException}（继承 MessagingException）：直接指出 "Missing domain"/"Illegal address"
+     * - {@code MessagingException} 包装、message 里带 "Missing domain"/"Illegal address"/"Strict"
+     * 两种都必须判为**不可重试**，否则重试永远不可能成功。
+     */
+    static boolean isAddressSyntaxError(Throwable t) {
+        if (t == null) return false;
+        if (t instanceof AddressException) return true;
+        String msg = t.getMessage();
+        if (msg == null) return false;
+        String lower = msg.toLowerCase();
+        return lower.contains("missing domain")
+                || lower.contains("illegal address")
+                || lower.contains("strict email")
+                || lower.contains("missing local")
+                || lower.contains("bad address")
+                || lower.contains("address is missing");
     }
 
     private static String truncate(String s) {

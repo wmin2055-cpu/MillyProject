@@ -48,20 +48,25 @@ public class DemoController {
     }
 
     /**
-     * 健康检查：匿名可达（M1-AC2 例外）。
-     * 新增 mailMode（real/simulated）与 mailConfigError，前端据此显示"模拟发送"横幅（3.4）。
+     * 健康检查：匿名可达（M1-AC2 例外，监控探活不能失效）。
+     *
+     * 评审 I-7：匿名端点**只回最小信息**——`status` 与 `dbOk`（布尔）。
+     * 之前它返回 `SELECT version()` 的完整版本串（含 PG 小版本，可直接对 CVE）、
+     * `recipientSource`、`demoSourceAllowed`、worker 运行细节，等于给匿名指纹采集开了口子。
+     * 详细诊断移到需要登录的 {@link #healthDetail()}。
+     *
+     * 保留字段：status / dbOk / mailMode / mailProvider / mailRequestedProvider / mailConfigError
+     * —— 前端"模拟发送"横幅与运维探活的必需项，不含敏感信息。
      */
     @GetMapping("/health")
     public Map<String, Object> health() {
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("status", "UP");
         try {
-            String v = jdbc.queryForObject("SELECT version()", String.class);
-            r.put("database", v);
+            jdbc.queryForObject("SELECT 1", Integer.class);
             r.put("dbOk", true);
         } catch (Exception e) {
             r.put("dbOk", false);
-            r.put("dbError", e.getMessage());
         }
         r.put("mailMode", mailChannel.mode());
         r.put("mailProvider", mailChannel.provider());
@@ -69,8 +74,23 @@ public class DemoController {
         if (mailChannel.configError() != null) {
             r.put("mailConfigError", mailChannel.configError());
         }
+        return r;
+    }
+
+    /**
+     * 详细健康检查（需登录）：把评审 I-7 挪出来的诊断信息集中在这里。
+     * 含数据库版本、通道明细、收件人来源、worker 运行参数——排障需要，但不该匿名可见。
+     */
+    @GetMapping("/health/detail")
+    @RequirePermission({"segment:read"})
+    public Map<String, Object> healthDetail() {
+        Map<String, Object> r = new LinkedHashMap<>(health());
+        try {
+            r.put("database", jdbc.queryForObject("SELECT version()", String.class));
+        } catch (Exception e) {
+            r.put("database", null);
+        }
         r.put("mailChannel", mailChannel.describe());
-        // M2-AC7 部署核查口径：先看这两个字段，再看能不能提交批次
         r.put("recipientSource", "demo_users");
         r.put("demoSourceAllowed", demoPolicy.allowed());
         r.put("worker", sendWorker.stats());

@@ -33,15 +33,35 @@ export PATH=$JAVA_HOME/bin:$PATH
 export PLAYWRIGHT_BROWSERS_PATH=${QA_PW_BROWSERS:-/opt/data/pw-browsers}
 
 JAR=${JAR:-$REPO/backend/target/mailops-demo-0.1.0.jar}
-MOCK_PORT=${MOCK_PORT:-8099}
-SMTP_PORT=${SMTP_PORT:-8097}
-SINK_PORT=${SINK_PORT:-2525}
-DB=mailops_qa
-DB_FAULT=mailops_qa_fault
+# 隔离库名/端口默认按进程派生：两个人（或同一人两个终端）同时跑 run_all.sh 时，
+# 旧写法都会去重建同名的 mailops_qa / mailops_qa_fault —— 一方 DROP DATABASE 的瞬间，
+# 另一方正在用的连接就被踢掉，表现为 psycopg "database ... does not exist"、
+# 故障注入组整组失败（实测：FATAL: database "mailops_qa_fault" does not exist）。
+# 端口也一样：8099/8097/2525 同时被两轮占用会让后启动的实例起不来。
+# 用 pid 派生默认值后各自独立，互不干扰；需要固定值时显式传环境变量即可。
+RUN_ID=${RUN_ID:-$$}
+DB=${DB:-mailops_qa_$RUN_ID}
+DB_FAULT=${DB_FAULT:-mailops_qa_fault_$RUN_ID}
+
+# 端口：默认从 RUN_ID 派生后在区间内顺延，跳过已被占用的端口，
+# 避免两轮并发时后启动的实例绑定失败（旧写法固定 8099/8097/2525，必定互撞）。
+port_free() { ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+pick_port() {  # pick_port <start> <span>
+  local p=$1 i=0
+  while [ $i -lt $2 ]; do
+    port_free $p && { echo $p; return; }
+    p=$((p + 1)); i=$((i + 1))
+  done
+  echo $1   # 全被占则退回起点，让启动失败报出真实错误而不是静默用错端口
+}
+if [ -z "${MOCK_PORT:-}" ]; then MOCK_PORT=$(pick_port $((18000 + RUN_ID % 1500)) 300); fi
+if [ -z "${SMTP_PORT:-}" ]; then SMTP_PORT=$(pick_port $((20000 + RUN_ID % 1500)) 300); fi
+if [ -z "${SINK_PORT:-}" ]; then SINK_PORT=$(pick_port $((22000 + RUN_ID % 1500)) 300); fi
+
 DSN="postgresql://mailops@127.0.0.1:5432/$DB"
 DSN_FAULT="postgresql://mailops@127.0.0.1:5432/$DB_FAULT"
 ONLY=${1:-all}
-LOG_DIR=${LOG_DIR:-/tmp/mailops-qa-logs}
+LOG_DIR=${LOG_DIR:-/tmp/mailops-qa-logs/$RUN_ID}
 mkdir -p "$LOG_DIR"
 
 PIDS=()
@@ -49,7 +69,21 @@ cleanup() {
   for p in "${PIDS[@]:-}"; do
     [ -n "$p" ] && kill "$p" 2>/dev/null
   done
-  wait 2>/dev/null
+  # 只等本脚本自己起的子进程，不能裸 wait（会把调用方的进程一起等）。
+  for p in "${PIDS[@]:-}"; do
+    [ -n "$p" ] && wait "$p" 2>/dev/null
+  done
+  # 收尾时删掉本轮自己建的隔离库（库名按 RUN_ID 派生，不会碰到别人的库）。
+  if [ "${SKIP_DB_RESET:-0}" != "1" ] && [ -n "${DROP_ON_EXIT:-}" ]; then
+    $PY - "$DB" "$DB_FAULT" <<'PYEOF' 2>/dev/null || true
+import sys, psycopg
+c = psycopg.connect("postgresql://mailops@127.0.0.1:5432/postgres", autocommit=True)
+for db in sys.argv[1:]:
+    c.execute("""select pg_terminate_backend(pid) from pg_stat_activity
+                 where datname=%s and pid <> pg_backend_pid()""", (db,))
+    c.execute(f'DROP DATABASE IF EXISTS "{db}"')
+PYEOF
+  fi
 }
 trap cleanup EXIT
 
@@ -79,7 +113,8 @@ PY
     for f in "$REPO"/backend/sql/schema.sql \
              "$REPO"/backend/sql/migration/002_phase2.sql \
              "$REPO"/backend/sql/migration/003_auth_seed.sql \
-             "$REPO"/backend/sql/migration/004_provider_dedup.sql; do
+             "$REPO"/backend/sql/migration/004_provider_dedup.sql \
+             "$REPO"/backend/sql/migration/005_phase2_sched_idem.sql; do
       out=$(cd "$TOOLS/jdbc" && java -cp .:pgjdbc.jar RunSql "$f" "$target" 2>&1 | tail -1)
       echo "  [$target] $(basename "$f"): $out"
     done
@@ -88,6 +123,10 @@ fi
 
 # ---------- 2. 启动实例 ----------
 say "2. 启动实例"
+# B-1/B-2 之后两个密钥都没有默认值，缺一个应用就起不来（这是刻意的 fail-closed）。
+# QA 套件用固定测试值，让签名/令牌断言可复算；生产必须换成随机值。
+export MAIL_UNSUBSCRIBE_SECRET=${MAIL_UNSUBSCRIBE_SECRET:-qa-unsub-secret-0123456789}
+export MAIL_CALLBACK_SECRET=${MAIL_CALLBACK_SECRET:-qa-callback-secret-0123456789}
 MAIL_ALLOW_DEMO_SOURCE=true java -Xmx360m -jar "$JAR" \
   --server.port="$MOCK_PORT" \
   --spring.datasource.url="jdbc:postgresql://127.0.0.1:5432/$DB" \
