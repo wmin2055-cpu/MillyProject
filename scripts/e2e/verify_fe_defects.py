@@ -469,10 +469,10 @@ with sync_playwright() as p:
 
     # 到点触发：把 scheduled_at 推到刚过去，等调度器（tick 10s）把它推进到 sending。
     #
-    # 等待窗口给到 ~200 秒：Spring Boot 默认 TaskScheduler 只有 1 个线程，SendWorker 与
-    # ScheduleDispatcher 共用它，发送循环在限速等待（rate 1000/h ≈ 3.6s/封、一轮最多 20 封）
-    # 时会把定时推进饿住。实测延迟可达 100 秒以上（已单独报给后端 B-5，前端只如实观测）。
-    # 这里断的是「最终一定会推进」，不是「秒级准时」——把延迟写进 detail 供后端定位。
+    # 后端 B-5 已修复调度线程池（SchedulerConfig 注册独立 sched-* 线程池，pool-size>=2），
+    # 定时推进不再被 SendWorker 的限速等待饿死：修复前实测延迟 102 秒，修复后约 2~10 秒。
+    # 这里仍留 ~200 秒窗口，只断「到点一定会推进」这个功能事实；实测延迟写进 detail，
+    # 若某天又退化成几十秒以上，detail 会直接暴露出来。
     with psycopg.connect(DSN, autocommit=True) as c:
         c.execute("update mail_batch set scheduled_at = now() - interval '5 seconds' "
                   "where batch_no = %s", (f3_batch,))
@@ -488,10 +488,11 @@ with sync_playwright() as p:
     row3b = batch_row(f3_batch)
     check("F-3 到点后调度器把 scheduled 推进为 sending（B-5 真实生效）",
           promoted and row3b[0] == "sending",
-          f"{row3b}；到点后约 {delay_sec}s 推进（单线程调度器被发送循环饿住时的正常延迟）")
+          f"{row3b}；到点后约 {delay_sec}s 推进（独立调度线程池，正常应在 10s 量级）")
     # 让这个小批次尽快发完，别把发送线程留成噪音。
-    # 先暂停其它 sending 批次：Worker 单线程串行，队列里排着 5.5 万人的 F-2 批次时，
-    # 这个 2 人批次要等几百秒才轮得到——那是排队，不是「卡住」。
+    # 先暂停其它 sending 批次：SendWorker 是单线程串行按顺序扫 sending 批次，
+    # 队列里排着 5.5 万人的 F-2 批次时，这个 2 人批次要等几百秒才轮得到——
+    # 那是排队，不是「卡住」。（B-5 修好的是调度器线程池，发送仍是串行单线程，这点没变。）
     pause_other_sending(f3_batch)
     for _ in range(40):
         page.wait_for_timeout(2000)
